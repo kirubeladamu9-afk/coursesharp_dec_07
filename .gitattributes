@@ -1,1 +1,5 @@
 public/labs/** linguist-vendored
+public/labs/**/index.html -linguist-vendored
+vite.config.js linguist-generated=true
+vite.config.d.ts linguist-generated=true
+*.tsbuildinfo linguist-generated=true
