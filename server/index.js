@@ -25,12 +25,7 @@ if (!databaseUrl) {
 
 const sql = postgres(databaseUrl, { max: 10, ssl: 'require', prepare: false })
 const scrypt = promisify(scryptCallback)
-let lastExpiredClassSweepAt = 0
-const closeExpiredClasses = async () => {
-  if (Date.now() - lastExpiredClassSweepAt < 60000) return
-  lastExpiredClassSweepAt = Date.now()
-  await sql`UPDATE classes SET status = 'closed', updated_at = NOW() WHERE (schedule->>'endDate') IS NOT NULL AND (schedule->>'endDate') < CURRENT_DATE::TEXT AND status <> 'closed'`
-}
+const closeExpiredClasses = () => sql`UPDATE classes SET status = 'closed', updated_at = NOW() WHERE (schedule->>'endDate') IS NOT NULL AND (schedule->>'endDate') < CURRENT_DATE::TEXT AND status <> 'closed'`
 
 const app = express()
 const configuredProxyTrust = process.env.TRUST_PROXY
@@ -1473,6 +1468,7 @@ const loadAuthenticatedUser = async (request, response) => {
         idle_expires_at = LEAST(NOW() + ${policy.idleMs} * INTERVAL '1 millisecond', absolute_expires_at),
         expires_at = LEAST(NOW() + ${policy.idleMs} * INTERVAL '1 millisecond', absolute_expires_at)
     WHERE token = ${tokenHash}
+      AND last_active_at < NOW() - INTERVAL '1 minute'
   `
   request.userId = Number(session.userId)
   request.userRole = session.role
@@ -1993,12 +1989,14 @@ const getGamificationStreak = (activityDates) => {
   return { current, longest }
 }
 
-const syncGamificationActivity = async () => {
+const syncGamificationActivityForUser = async (userId) => {
   await sql`
     DELETE FROM gamification_activity_rewards rewards
     USING class_attendance attendance
-    WHERE rewards.source_type = 'live'
-      AND rewards.user_id = (SELECT user_id FROM enrollments WHERE id = attendance.enrollment_id)
+    INNER JOIN enrollments ON enrollments.id = attendance.enrollment_id
+    WHERE rewards.user_id = ${userId}
+      AND enrollments.user_id = ${userId}
+      AND rewards.source_type = 'live'
       AND rewards.source_id = attendance.enrollment_id::TEXT || ':' || attendance.lesson_id::TEXT
       AND attendance.status <> 'Present'
   `
@@ -2012,7 +2010,8 @@ const syncGamificationActivity = async () => {
            progress.completed_at
     FROM enrollments
     INNER JOIN student_lesson_progress progress ON progress.enrollment_id = enrollments.id
-    WHERE progress.completed_at IS NOT NULL
+    WHERE enrollments.user_id = ${userId}
+      AND progress.completed_at IS NOT NULL
     ON CONFLICT (user_id, source_type, source_id) DO NOTHING
   `
   await sql`
@@ -2024,16 +2023,17 @@ const syncGamificationActivity = async () => {
            20,
            passed_attempts.submitted_at
     FROM (
-      SELECT DISTINCT ON (enrollments.user_id, quiz_attempts.enrollment_id, quiz_attempts.lesson_id)
+      SELECT DISTINCT ON (quiz_attempts.enrollment_id, quiz_attempts.lesson_id)
              enrollments.user_id,
              quiz_attempts.enrollment_id,
              quiz_attempts.lesson_id,
              quiz_attempts.submitted_at
       FROM quiz_attempts
       INNER JOIN enrollments ON enrollments.id = quiz_attempts.enrollment_id
-      WHERE quiz_attempts.passed = true
+      WHERE enrollments.user_id = ${userId}
+        AND quiz_attempts.passed = true
         AND quiz_attempts.submitted_at IS NOT NULL
-      ORDER BY enrollments.user_id, quiz_attempts.enrollment_id, quiz_attempts.lesson_id, quiz_attempts.submitted_at
+      ORDER BY quiz_attempts.enrollment_id, quiz_attempts.lesson_id, quiz_attempts.submitted_at
     ) AS passed_attempts
     ON CONFLICT (user_id, source_type, source_id) DO NOTHING
   `
@@ -2047,7 +2047,8 @@ const syncGamificationActivity = async () => {
            attendance.marked_at
     FROM class_attendance attendance
     INNER JOIN enrollments ON enrollments.id = attendance.enrollment_id
-    WHERE attendance.status = 'Present'
+    WHERE enrollments.user_id = ${userId}
+      AND attendance.status = 'Present'
     ON CONFLICT (user_id, source_type, source_id) DO NOTHING
   `
 }
@@ -2886,7 +2887,7 @@ app.get('/api/students', requireAuthenticated, async (request, response) => {
 })
 
 app.get('/api/gamification', requireAuthenticated, async (request, response) => {
-  await syncGamificationActivity()
+  await syncGamificationActivityForUser(request.userId)
   const { stats, challengeResults } = await syncGamificationForUser(request.userId)
   const badges = await sql`
     SELECT id, name, icon, description, criteria
@@ -2997,7 +2998,6 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
 })
 
 app.get('/api/enrollments', requireAuthenticated, async (request, response) => {
-  await closeExpiredClasses()
   const enrollments = await sql`
     SELECT enrollments.id::INTEGER AS id,
            enrollments.course_id::INTEGER AS "courseId",
@@ -7800,7 +7800,6 @@ app.get('/api/admin/classes/:id/leaderboard', requireAdminOrTutor, async (reques
 })
 
 app.get('/api/admin/classes', requireAdmin, async (_request, response) => {
-  await closeExpiredClasses()
   const [classes, enrollments, pendingStudents, tutors, courses] = await Promise.all([
     sql`SELECT ${classColumns} FROM classes WHERE published = true ORDER BY created_at DESC, id DESC`,
     sql`SELECT enrollments.id::INTEGER AS id, enrollments.class_id::INTEGER AS class_id, students.id::INTEGER AS student_id, COALESCE(NULLIF(users.name, ''), students.full_name) AS student_name, to_char(enrollments.created_at, 'FMMonth DD, YYYY') AS enrolled_date, enrollments.class_status AS status, COALESCE(attendance.attendance, '{}'::jsonb) AS attendance FROM enrollments INNER JOIN students ON students.id = enrollments.student_id INNER JOIN users ON users.id = students.user_id LEFT JOIN LATERAL (SELECT jsonb_object_agg(lesson_id::TEXT, status) AS attendance FROM class_attendance WHERE enrollment_id = enrollments.id) attendance ON true WHERE enrollments.class_id IS NOT NULL ORDER BY enrollments.created_at DESC`,
@@ -8342,6 +8341,9 @@ initializeDatabase()
     void cleanSecurityRecords().catch(() => console.error('Security retention cleanup failed.'))
     const retentionTimer = setInterval(() => void cleanSecurityRecords().catch(() => console.error('Security retention cleanup failed.')), 6 * 60 * 60 * 1000)
     retentionTimer.unref()
+    const expiredClassTimer = setInterval(() => void closeExpiredClasses().catch(() => console.error('Expired class sweep failed.')), 60 * 1000)
+    expiredClassTimer.unref()
+    void closeExpiredClasses().catch(() => console.error('Expired class sweep failed.'))
     app.listen(port, '0.0.0.0', () => {
       console.log(`API listening on port ${port}`)
     })

@@ -2385,6 +2385,10 @@ const StudentDashboard: FC<StudentDashboardProps> = ({ darkMode, onToggleDarkMod
   const [courseToEnroll, setCourseToEnroll] = useState<Pick<AdminCourse, 'id' | 'title' | 'price'> | null>(null)
   const [isLoadingOtherClasses, setIsLoadingOtherClasses] = useState(true)
   const [otherClassesError, setOtherClassesError] = useState<string | null>(null)
+  const needsCatalogCourses = activeView === 'explore-courses' || activeView === 'explore-classes' || activeView === 'course-detail' || activeView === 'class-detail'
+  const needsPublicClasses = activeView === 'explore-classes' || activeView === 'class-detail'
+  const catalogCoursesRequested = useRef(false)
+  const publicClassesRequested = useRef(false)
   const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null)
   const [selectedLessonId, setSelectedLessonId] = useState<number | undefined>(undefined)
   const [readOnlyQuizResult, setReadOnlyQuizResult] = useState(false)
@@ -2495,46 +2499,34 @@ const StudentDashboard: FC<StudentDashboardProps> = ({ darkMode, onToggleDarkMod
   }, [currentUserId])
 
   useEffect(() => {
-    let isCurrent = true
+    if (!needsCatalogCourses || catalogCoursesRequested.current) return
+    catalogCoursesRequested.current = true
     getCourses()
       .then((records) => {
-        if (!isCurrent) return
         setOtherCourses(records)
         setOtherCoursesError(null)
       })
       .catch((error) => {
-        if (!isCurrent) return
+        catalogCoursesRequested.current = false
         setOtherCoursesError(error instanceof Error ? error.message : 'Unable to load other courses.')
       })
-      .finally(() => {
-        if (isCurrent) setIsLoadingOtherCourses(false)
-      })
-
-    return () => {
-      isCurrent = false
-    }
-  }, [])
+      .finally(() => setIsLoadingOtherCourses(false))
+  }, [needsCatalogCourses])
 
   useEffect(() => {
-    let isCurrent = true
+    if (!needsPublicClasses || publicClassesRequested.current) return
+    publicClassesRequested.current = true
     getPublicClasses()
       .then((records) => {
-        if (!isCurrent) return
         setOtherClasses(records)
         setOtherClassesError(null)
       })
       .catch((error) => {
-        if (!isCurrent) return
+        publicClassesRequested.current = false
         setOtherClassesError(error instanceof Error ? error.message : 'Unable to load other classes.')
       })
-      .finally(() => {
-        if (isCurrent) setIsLoadingOtherClasses(false)
-      })
-
-    return () => {
-      isCurrent = false
-    }
-  }, [])
+      .finally(() => setIsLoadingOtherClasses(false))
+  }, [needsPublicClasses])
 
   useEffect(() => {
     if (activeView !== 'overview' && activeView !== 'classes') return
