@@ -7,6 +7,7 @@ import Typography from '@mui/material/Typography'
 import { Footer } from '@/components/footer'
 import { Header } from '@/components/header'
 import { SpinnerCustom } from '@/components/spinner'
+import { PortalSkeleton } from '@/components/route-skeleton'
 import Reveal from '@/components/motion/reveal'
 import SignInPage from '@/components/auth/sign-in-page'
 import SetPasswordPage from '@/components/auth/set-password-page'
@@ -78,8 +79,8 @@ const RouteTransition: React.FC<{ path: string; children: React.ReactNode }> = (
   <Box key={path.split('/')[1] || 'home'} className="route-transition">{children}</Box>
 )
 
-const RouteSuspense: React.FC<{ path: string; children: React.ReactNode }> = ({ path, children }) => (
-  <Suspense fallback={<div className="page-loading-state"><SpinnerCustom /></div>}><RouteTransition path={path}>{children}</RouteTransition></Suspense>
+const RouteSuspense: React.FC<{ path: string; children: React.ReactNode; portal?: boolean }> = ({ path, children, portal }) => (
+  <Suspense fallback={portal ? <PortalSkeleton /> : <div className="page-loading-state"><SpinnerCustom /></div>}><RouteTransition path={path}>{children}</RouteTransition></Suspense>
 )
 
 const RouteLoadingState: React.FC<{ message: string }> = ({ message }) => (
@@ -252,9 +253,9 @@ const App: React.FC<AppProps> = ({ darkMode, onToggleDarkMode }) => {
 
   if ((isAdminPath && !canAccessAdmin) || (isTutorPath && !canAccessTutor) || (isSecurityPath && !isAuthenticated) || (isDashboardPath && (!isAuthenticated || currentUser?.role === 'admin' || currentUser?.role === 'tutor'))) return <RouteLoadingState message="Returning to Coursespace..." />
   if (isSecurityPath) return <RouteSuspense path={currentPath}><Container maxWidth="lg" sx={{ py: { xs: 3, md: 6 } }}><Button onClick={() => navigateTo(currentUser?.role === 'admin' ? '/admin' : currentUser?.role === 'tutor' ? '/tutor' : '/dashboard')} sx={{ mb: 3 }}>Back to dashboard</Button><AccountSecurity /></Container></RouteSuspense>
-  if (isAdminPath) return <RouteSuspense path={currentPath}><AdminDashboard darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
-  if (isTutorPath) return <RouteSuspense path={currentPath}><TutorDashboard darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
-  if (isDashboardPath) return <RouteSuspense path={currentPath}><StudentDashboard darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
+  if (isAdminPath) return <RouteSuspense portal path={currentPath}><AdminDashboard darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
+  if (isTutorPath) return <RouteSuspense portal path={currentPath}><TutorDashboard darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
+  if (isDashboardPath) return <RouteSuspense portal path={currentPath}><StudentDashboard darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
   if (isPracticeCatalogPath) return <RouteSuspense path={currentPath}><PracticeExamCatalog darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
   if (practiceExamMatch) return <RouteSuspense path={currentPath}><PracticeExamPlayer examId={Number(practiceExamMatch[1])} darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
   if (isAboutPath) return <RouteSuspense path={currentPath}><InfoPage kind="about" darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>

@@ -429,24 +429,36 @@ const requestTimeoutMessage = 'This request is taking longer than expected. Plea
 const idempotentMethods = new Set(['GET', 'HEAD'])
 const isFetchTypeError = (error: unknown) => Boolean(error && typeof error === 'object' && 'name' in error && error.name === 'TypeError')
 
+const retryableStatuses = new Set([502, 503, 504])
+const maxRetries = 2
+
 const fetchApi = async (url: string, init?: RequestInit) => {
   const retryable = idempotentMethods.has((init?.method ?? 'GET').toUpperCase())
   for (let attempt = 0; ; attempt += 1) {
     const timeoutController = retryable ? new AbortController() : null
-    const timeoutId = timeoutController ? window.setTimeout(() => timeoutController.abort(), 15000) : null
+    const timeoutId = timeoutController ? window.setTimeout(() => timeoutController.abort(), 20000) : null
     const signal = init?.signal && timeoutController ? AbortSignal.any([init.signal, timeoutController.signal]) : init?.signal ?? timeoutController?.signal
     try {
-      return await fetch(url, { ...init, signal, credentials: 'same-origin' })
+      const response = await fetch(url, { ...init, signal, credentials: 'same-origin' })
+      if (retryable && retryableStatuses.has(response.status) && attempt < maxRetries) {
+        await new Promise((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)))
+        continue
+      }
+      return response
     } catch (error) {
       if (init?.signal?.aborted) throw error
-      if (timeoutController?.signal.aborted) throw new Error(requestTimeoutMessage)
-      if (!isFetchTypeError(error)) throw error
-      if (!retryable || attempt >= 1) throw new Error(unavailableApiMessage)
-      await new Promise((resolve) => window.setTimeout(resolve, 500))
+      const timedOut = Boolean(timeoutController?.signal.aborted)
+      if (!timedOut && !isFetchTypeError(error)) throw error
+      if (!retryable || attempt >= maxRetries) throw new Error(timedOut ? requestTimeoutMessage : unavailableApiMessage)
+      await new Promise((resolve) => window.setTimeout(resolve, 600 * (attempt + 1)))
     } finally {
       if (timeoutId !== null) window.clearTimeout(timeoutId)
     }
   }
+}
+
+export const prewarmApi = () => {
+  void fetch('/api/health', { credentials: 'same-origin', cache: 'no-store' }).catch(() => undefined)
 }
 
 export const getCourses = async (): Promise<Array<Course>> => {

@@ -74,6 +74,8 @@ const SignInPage: FC<SignInPageProps> = ({ mode }) => {
       setTwoFactorCode('')
       if (!isSignUp) {
         saveAuthenticatedUser(user)
+        if (user.role === 'admin') void import('@/components/admin/admin-dashboard')
+        else if (user.role === 'student') void import('@/components/course/student-dashboard')
         setIsRedirecting(true)
         const returnTo = new URLSearchParams(window.location.search).get('returnTo')
         const canReturnToPath = Boolean(returnTo && returnTo.startsWith('/') && !returnTo.startsWith('//') && (
@@ -83,7 +85,7 @@ const SignInPage: FC<SignInPageProps> = ({ mode }) => {
           user.role === 'tutor' && /^\/tutor(?:\/|$)/.test(returnTo)
         ))
         const destination = user.mustResetPassword ? '/security' : canReturnToPath ? returnTo! : user.role === 'admin' ? '/admin' : user.role === 'tutor' ? '/tutor' : '/dashboard'
-        window.setTimeout(() => navigateTo(destination), 400)
+        navigateTo(destination)
         return
       }
       toast.add({

@@ -25,6 +25,13 @@ if (!databaseUrl) {
 
 const sql = postgres(databaseUrl, { max: 10, ssl: 'require', prepare: false })
 const scrypt = promisify(scryptCallback)
+let lastExpiredClassSweepAt = 0
+const closeExpiredClasses = async () => {
+  if (Date.now() - lastExpiredClassSweepAt < 60000) return
+  lastExpiredClassSweepAt = Date.now()
+  await sql`UPDATE classes SET status = 'closed', updated_at = NOW() WHERE (schedule->>'endDate') IS NOT NULL AND (schedule->>'endDate') < CURRENT_DATE::TEXT AND status <> 'closed'`
+}
+
 const app = express()
 const configuredProxyTrust = process.env.TRUST_PROXY
 const proxyTrustSetting = configuredProxyTrust === undefined || configuredProxyTrust === 'false'
@@ -2974,7 +2981,7 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
 })
 
 app.get('/api/enrollments', requireAuthenticated, async (request, response) => {
-  await sql`UPDATE classes SET status = 'closed', updated_at = NOW() WHERE (schedule->>'endDate') IS NOT NULL AND (schedule->>'endDate') < CURRENT_DATE::TEXT AND status <> 'closed'`
+  await closeExpiredClasses()
   const enrollments = await sql`
     SELECT enrollments.id::INTEGER AS id,
            enrollments.course_id::INTEGER AS "courseId",
@@ -6745,10 +6752,27 @@ app.get('/api/admin/quiz-violations', requireAdmin, async (_request, response) =
   }))
 })
 
+const adminOverviewCache = new Map()
+const adminOverviewCacheTtlMs = 15000
+
 app.get('/api/admin/overview', requireAdmin, async (request, response) => {
   const classId = request.query.classId === undefined ? null : parseCourseId(String(request.query.classId))
   if (request.query.classId !== undefined && classId === null) return response.status(400).json({ message: 'Invalid class id.' })
-  const [totals] = await sql`
+  const cacheKey = String(classId)
+  const cached = adminOverviewCache.get(cacheKey)
+  if (cached && cached.expiresAt > Date.now()) return response.json(await cached.payload)
+  const payloadPromise = buildAdminOverview(classId)
+  adminOverviewCache.set(cacheKey, { expiresAt: Date.now() + adminOverviewCacheTtlMs, payload: payloadPromise })
+  try {
+    response.json(await payloadPromise)
+  } catch (error) {
+    adminOverviewCache.delete(cacheKey)
+    throw error
+  }
+})
+
+const buildAdminOverview = async (classId) => {
+  const totalsQuery = sql`
     SELECT
       COALESCE(SUM(CASE WHEN status = 'Published' THEN price * students ELSE 0 END), 0)::FLOAT AS "totalRevenue",
       COALESCE(SUM(CASE WHEN status = 'Published' THEN students ELSE 0 END), 0)::INTEGER AS "activeStudents",
@@ -6758,7 +6782,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
       (SELECT COUNT(*) FROM tutors WHERE status = 'Inactive')::INTEGER AS "inactiveTutors"
     FROM courses
   `
-  const revenueByMonth = await sql`
+  const revenueByMonthQuery = sql`
     WITH months AS (
       SELECT generate_series(
         date_trunc('month', CURRENT_DATE) - INTERVAL '6 months',
@@ -6777,7 +6801,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     LEFT JOIN revenue ON revenue.month = months.month
     ORDER BY months.month
   `
-  const enrollmentsByCategory = await sql`
+  const enrollmentsByCategoryQuery = sql`
     SELECT category AS label, SUM(students)::INTEGER AS value
     FROM courses
     WHERE status = 'Published'
@@ -6786,7 +6810,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     ORDER BY value DESC, label
     LIMIT 5
   `
-  const revenueByCategory = await sql`
+  const revenueByCategoryQuery = sql`
     SELECT category AS label, SUM(price * students)::FLOAT AS value
     FROM courses
     WHERE status = 'Published'
@@ -6795,7 +6819,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     ORDER BY value DESC, label
     LIMIT 5
   `
-  const topCourses = await sql`
+  const topCoursesQuery = sql`
     SELECT title AS label, students::INTEGER AS value
     FROM courses
     WHERE status = 'Published'
@@ -6804,7 +6828,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     LIMIT 5
   `
 
-  const paidRevenue = await sql`
+  const paidRevenueQuery = sql`
     SELECT EXTRACT(YEAR FROM payments.paid_at)::INTEGER AS year,
            EXTRACT(MONTH FROM payments.paid_at)::INTEGER AS month,
            payments.currency,
@@ -6825,25 +6849,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     GROUP BY 1, 2, 3
     ORDER BY 1, 2, 3
   `
-  const currentYear = new Date().getFullYear()
-  const paidRevenueYears = [...new Set([currentYear, ...paidRevenue.map((row) => Number(row.year))])].sort((a, b) => b - a)
-  const paidRevenueCurrencies = [...new Set(paidRevenue.map((row) => row.currency))]
-  const paidRevenueByKey = new Map(paidRevenue.map((row) => [`${row.year}-${row.month}-${row.currency}`, Number(row.value)]))
-  const paidRevenueByMonth = paidRevenueYears.flatMap((year) => paidRevenueCurrencies.flatMap((currency) =>
-    Array.from({ length: 12 }, (_, index) => {
-      const month = index + 1
-      const monthKey = `${year}-${String(month).padStart(2, '0')}`
-      const label = new Date(Date.UTC(year, index, 1)).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })
-      return { year, monthKey, label, currency, value: paidRevenueByKey.get(`${year}-${month}-${currency}`) ?? 0 }
-    })
-  ))
-  const paidRevenueComparison = paidRevenueCurrencies.map((currency) => ({
-    currency,
-    currentTotal: paidRevenue.filter((row) => Number(row.year) === currentYear && row.currency === currency).reduce((total, row) => total + Number(row.value), 0),
-    previousTotal: paidRevenue.filter((row) => Number(row.year) === currentYear - 1 && row.currency === currency).reduce((total, row) => total + Number(row.value), 0),
-  }))
-
-  const lessonCompletionsByMonth = await sql`
+  const lessonCompletionsByMonthQuery = sql`
     WITH months AS (
       SELECT generate_series(
         date_trunc('month', CURRENT_DATE) - INTERVAL '12 months',
@@ -6869,7 +6875,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     LEFT JOIN completions ON completions.month = months.month
     ORDER BY months.month
   `
-  const quizPerformanceByMonth = await sql`
+  const quizPerformanceByMonthQuery = sql`
     WITH months AS (
       SELECT generate_series(
         date_trunc('month', CURRENT_DATE) - INTERVAL '12 months',
@@ -6899,7 +6905,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     LEFT JOIN quiz_stats ON quiz_stats.month = months.month
     ORDER BY months.month
   `
-  const courseEnrollments = classId === null ? await sql`
+  const courseEnrollmentsQuery = classId === null ? sql`
     SELECT courses.title AS label,
            COUNT(DISTINCT enrollments.student_id)::INTEGER AS learners,
            COUNT(*)::INTEGER AS "enrollmentRecords"
@@ -6912,7 +6918,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     ORDER BY learners DESC, courses.title
     LIMIT 8
   ` : []
-  const classEnrollments = await sql`
+  const classEnrollmentsQuery = sql`
     SELECT classes.title AS label,
            COUNT(DISTINCT enrollments.student_id)::INTEGER AS learners,
            COUNT(*)::INTEGER AS "enrollmentRecords"
@@ -6926,7 +6932,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     ORDER BY learners DESC, classes.title
     LIMIT 8
   `
-  const [courseSummary] = classId === null ? await sql`
+  const courseSummaryQuery = classId === null ? sql`
     SELECT COUNT(DISTINCT enrollments.student_id)::INTEGER AS learners,
            COUNT(*)::INTEGER AS "enrollmentRecords"
     FROM enrollments
@@ -6934,7 +6940,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     WHERE enrollments.class_id IS NULL
       AND enrollments.course_id IS NOT NULL
   ` : [{ learners: 0, enrollmentRecords: 0 }]
-  const [classSummary] = await sql`
+  const classSummaryQuery = sql`
     SELECT COUNT(DISTINCT enrollments.student_id)::INTEGER AS learners,
            COUNT(*)::INTEGER AS "enrollmentRecords"
     FROM enrollments
@@ -6943,9 +6949,8 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
       AND enrollments.class_status = 'enrolled'
       AND (${classId}::BIGINT IS NULL OR enrollments.class_id = ${classId})
   `
-  const enrollmentSummary = { courses: courseSummary, classes: classSummary }
 
-  const [lessonCompletion] = await sql`
+  const lessonCompletionQuery = sql`
     WITH eligible_enrollments AS (
       SELECT enrollments.id,
              enrollments.class_id,
@@ -6978,7 +6983,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
       ON progress.enrollment_id = lesson_rows.enrollment_id
      AND progress.lesson_id = lesson_rows.lesson_id::BIGINT
   `
-  const [classAttendance] = await sql`
+  const classAttendanceQuery = sql`
     SELECT COUNT(*) FILTER (WHERE attendance.status = 'Present')::INTEGER AS present,
            COUNT(*)::INTEGER AS total
     FROM class_attendance AS attendance
@@ -6988,7 +6993,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
       AND enrollments.class_status = 'enrolled'
       AND (${classId}::BIGINT IS NULL OR enrollments.class_id = ${classId})
   `
-  const [quizSummary] = await sql`
+  const quizSummaryQuery = sql`
     SELECT AVG(quiz_attempts.score)::FLOAT AS average_score,
            COUNT(*)::INTEGER AS attempts
     FROM quiz_attempts
@@ -6999,23 +7004,7 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
       AND (enrollments.class_id IS NULL OR enrollments.class_status = 'enrolled')
       AND (${classId}::BIGINT IS NULL OR enrollments.class_id = ${classId})
   `
-  const learningMetrics = {
-    lessonCompletion: {
-      completed: lessonCompletion.completed,
-      total: lessonCompletion.total,
-      percentage: Number(lessonCompletion.total) > 0 ? Number(lessonCompletion.completed) / Number(lessonCompletion.total) * 100 : null,
-    },
-    classAttendance: {
-      present: classAttendance.present,
-      total: classAttendance.total,
-      percentage: Number(classAttendance.total) > 0 ? Number(classAttendance.present) / Number(classAttendance.total) * 100 : null,
-    },
-    quizPerformance: {
-      attempts: quizSummary.attempts,
-      percentage: quizSummary.average_score,
-    },
-  }
-  const enrollmentDistribution = await sql`
+  const enrollmentDistributionQuery = sql`
     SELECT 'courses' AS type, COUNT(*)::INTEGER AS count
     FROM enrollments
     INNER JOIN payments ON payments.id = enrollments.payment_id AND payments.status = 'paid'
@@ -7034,9 +7023,48 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     WHERE ${classId}::BIGINT IS NULL
   `
 
-  const weakAreas = await getAdminWeakAreas(classId)
+  const weakAreasQuery = getAdminWeakAreas(classId)
+  const [totals, revenueByMonth, enrollmentsByCategory, revenueByCategory, topCourses, paidRevenue, lessonCompletionsByMonth, quizPerformanceByMonth, courseEnrollments, classEnrollments, courseSummary, classSummary, lessonCompletion, classAttendance, quizSummary, enrollmentDistribution, weakAreas] = await Promise.all([
+    totalsQuery.then((rows) => rows[0]), revenueByMonthQuery, enrollmentsByCategoryQuery, revenueByCategoryQuery, topCoursesQuery, paidRevenueQuery, lessonCompletionsByMonthQuery, quizPerformanceByMonthQuery, courseEnrollmentsQuery, classEnrollmentsQuery,
+    Promise.resolve(courseSummaryQuery).then((rows) => Array.isArray(rows) ? rows[0] : rows), classSummaryQuery.then((rows) => rows[0]), lessonCompletionQuery.then((rows) => rows[0]), classAttendanceQuery.then((rows) => rows[0]), quizSummaryQuery.then((rows) => rows[0]), enrollmentDistributionQuery, weakAreasQuery,
+  ])
+  const currentYear = new Date().getFullYear()
+  const paidRevenueYears = [...new Set([currentYear, ...paidRevenue.map((row) => Number(row.year))])].sort((a, b) => b - a)
+  const paidRevenueCurrencies = [...new Set(paidRevenue.map((row) => row.currency))]
+  const paidRevenueByKey = new Map(paidRevenue.map((row) => [`${row.year}-${row.month}-${row.currency}`, Number(row.value)]))
+  const paidRevenueByMonth = paidRevenueYears.flatMap((year) => paidRevenueCurrencies.flatMap((currency) =>
+    Array.from({ length: 12 }, (_, index) => {
+      const month = index + 1
+      const monthKey = `${year}-${String(month).padStart(2, '0')}`
+      const label = new Date(Date.UTC(year, index, 1)).toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })
+      return { year, monthKey, label, currency, value: paidRevenueByKey.get(`${year}-${month}-${currency}`) ?? 0 }
+    })
+  ))
+  const paidRevenueComparison = paidRevenueCurrencies.map((currency) => ({
+    currency,
+    currentTotal: paidRevenue.filter((row) => Number(row.year) === currentYear && row.currency === currency).reduce((total, row) => total + Number(row.value), 0),
+    previousTotal: paidRevenue.filter((row) => Number(row.year) === currentYear - 1 && row.currency === currency).reduce((total, row) => total + Number(row.value), 0),
+  }))
 
-  response.json({
+  const enrollmentSummary = { courses: courseSummary, classes: classSummary }
+  const learningMetrics = {
+    lessonCompletion: {
+      completed: lessonCompletion.completed,
+      total: lessonCompletion.total,
+      percentage: Number(lessonCompletion.total) > 0 ? Number(lessonCompletion.completed) / Number(lessonCompletion.total) * 100 : null,
+    },
+    classAttendance: {
+      present: classAttendance.present,
+      total: classAttendance.total,
+      percentage: Number(classAttendance.total) > 0 ? Number(classAttendance.present) / Number(classAttendance.total) * 100 : null,
+    },
+    quizPerformance: {
+      attempts: quizSummary.attempts,
+      percentage: quizSummary.average_score,
+    },
+  }
+
+  return {
     ...totals,
     revenueByMonth,
     enrollmentsByCategory,
@@ -7053,8 +7081,8 @@ app.get('/api/admin/overview', requireAdmin, async (request, response) => {
     learningMetrics,
     enrollmentDistribution,
     weakAreas,
-  })
-})
+  }
+}
 
 app.get('/api/admin/courses', requireAdmin, async (_request, response) => {
   const courses = await sql`
@@ -7756,7 +7784,7 @@ app.get('/api/admin/classes/:id/leaderboard', requireAdminOrTutor, async (reques
 })
 
 app.get('/api/admin/classes', requireAdmin, async (_request, response) => {
-  await sql`UPDATE classes SET status = 'closed', updated_at = NOW() WHERE (schedule->>'endDate') IS NOT NULL AND (schedule->>'endDate') < CURRENT_DATE::TEXT AND status <> 'closed'`
+  await closeExpiredClasses()
   const [classes, enrollments, pendingStudents, tutors, courses] = await Promise.all([
     sql`SELECT ${classColumns} FROM classes WHERE published = true ORDER BY created_at DESC, id DESC`,
     sql`SELECT enrollments.id::INTEGER AS id, enrollments.class_id::INTEGER AS class_id, students.id::INTEGER AS student_id, COALESCE(NULLIF(users.name, ''), students.full_name) AS student_name, to_char(enrollments.created_at, 'FMMonth DD, YYYY') AS enrolled_date, enrollments.class_status AS status, COALESCE(attendance.attendance, '{}'::jsonb) AS attendance FROM enrollments INNER JOIN students ON students.id = enrollments.student_id INNER JOIN users ON users.id = students.user_id LEFT JOIN LATERAL (SELECT jsonb_object_agg(lesson_id::TEXT, status) AS attendance FROM class_attendance WHERE enrollment_id = enrollments.id) attendance ON true WHERE enrollments.class_id IS NOT NULL ORDER BY enrollments.created_at DESC`,

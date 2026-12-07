@@ -2537,7 +2537,7 @@ const StudentDashboard: FC<StudentDashboardProps> = ({ darkMode, onToggleDarkMod
   }, [])
 
   useEffect(() => {
-    if ((activeView !== 'overview' && activeView !== 'classes') || isLoadingEnrollments || enrollmentError) return
+    if (activeView !== 'overview' && activeView !== 'classes') return
     getGamification()
       .then((data) => {
         setGamificationData(data)
@@ -2546,7 +2546,7 @@ const StudentDashboard: FC<StudentDashboardProps> = ({ darkMode, onToggleDarkMod
       .catch((error) => {
         setGamificationError(error instanceof Error ? error.message : 'Unable to load your gamification data.')
       })
-  }, [activeView, completedLessons, enrollmentError, enrollments, isLoadingEnrollments, quizResults])
+  }, [activeView, completedLessons, quizResults])
 
   useEffect(() => {
     let isCurrent = true
