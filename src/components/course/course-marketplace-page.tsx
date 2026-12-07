@@ -37,6 +37,7 @@ import { Footer } from '@/components/footer'
 import { Header } from '@/components/header'
 import CourseCardItem from './course-card-item'
 import { CatalogSkeletonGrid } from './catalog-skeleton'
+import { ResourceError } from '@/components/resource-error'
 import { type Course } from '@/interfaces/course'
 import { getTaxonomy, type TaxonomySubject } from '@/services/api'
 import { LimitedTextField } from '../forms/limited-text-field'
@@ -47,6 +48,8 @@ interface CourseMarketplacePageProps {
   darkMode: boolean
   onToggleDarkMode: () => void
   isLoading: boolean
+  error?: string | null
+  onRetry?: () => void
 }
 
 type SortOrder = 'popular' | 'rating' | 'newest' | 'price-low' | 'price-high'
@@ -62,7 +65,7 @@ const getCourseTypes = (course: Course): CourseType[] => {
   return types.length ? types : ['Self-paced']
 }
 
-const CourseMarketplacePage: FC<CourseMarketplacePageProps> = ({ courses, darkMode, onToggleDarkMode, isLoading }) => {
+const CourseMarketplacePage: FC<CourseMarketplacePageProps> = ({ courses, darkMode, onToggleDarkMode, isLoading, error = null, onRetry }) => {
   const [search, setSearch] = useState('')
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<number[]>([])
   const [selectedCategoryIds, setSelectedCategoryIds] = useState<number[]>([])
@@ -232,7 +235,7 @@ const CourseMarketplacePage: FC<CourseMarketplacePageProps> = ({ courses, darkMo
               {activeFilters.map((filter) => <Chip key={`${filter.key}-${filter.value}`} size="small" label={filter.label} onDelete={() => { filter.remove(); setCurrentPage(1) }} color="primary" variant="outlined" />)}
               <Button size="small" onClick={clearFilters}>Clear all</Button>
             </Stack>}
-            {isLoading ? <CatalogSkeletonGrid label="Loading courses" /> : visibleCourses.length ? <>
+            {isLoading ? <CatalogSkeletonGrid label="Loading courses" /> : error && onRetry ? <ResourceError title="Courses are unavailable" message={error} onRetry={onRetry} /> : visibleCourses.length ? <>
               <Box sx={viewMode === 'grid' ? { display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', md: 'repeat(3, minmax(0, 1fr))' }, gap: { xs: 1, md: 2 } } : { display: 'grid', gridTemplateColumns: '1fr', gap: 1 }}>
                 {pageCourses.map((course) => <CourseCardItem key={course.id} item={course} viewMode={viewMode} courseTypes={getCourseTypes(course)} isFavorite={favorites.includes(String(course.id))} onToggleFavorite={toggleFavorite} />)}
               </Box>

@@ -1,3 +1,4 @@
+import { withTimeout } from '@/lib/use-async-resource'
 import React, { Suspense, lazy, startTransition, useEffect, useState } from 'react'
 import Box from '@mui/material/Box'
 import Button from '@mui/material/Button'
@@ -21,7 +22,7 @@ const CourseDetailPage = loadSection(() => import('@/components/course/course-de
 const CourseMarketplacePage = loadSection(() => import('@/components/course/course-marketplace-page'))
 const CourseCartPage = loadSection(() => import('@/components/course/course-cart-page'))
 const CheckoutPage = loadSection(() => import('@/components/course/checkout-page'))
-const TrainingProgramsPage = loadSection<{ courses: Course[]; darkMode: boolean; onToggleDarkMode: () => void; programId?: string; classId?: number }>(() => import('@/components/home/training-programs-page'))
+const TrainingProgramsPage = loadSection<{ courses: Course[]; coursesLoading?: boolean; coursesError?: string | null; onRetryCourses?: () => void; darkMode: boolean; onToggleDarkMode: () => void; programId?: string; classId?: number }>(() => import('@/components/home/training-programs-page'))
 const StudentDashboard = loadSection(() => import('@/components/course/student-dashboard'))
 const AccountSecurity = loadSection(() => import('@/components/course/account-security'))
 const TutorDashboard = loadSection(() => import('@/components/tutor/tutor-dashboard'))
@@ -34,8 +35,8 @@ const HomeHero = loadSection(() => import('@/components/home/hero'))
 const HomeDotNetPillars = loadSection(() => import('@/components/home/dotnet-pillars'))
 const HomeWhySkillsaint = loadSection(() => import('@/components/home/why-skillsaint'))
 const HomeFeature = loadSection(() => import('@/components/home/feature'))
-const HomePopularCourse = loadSection<{ courses: Course[] }>(() => import('@/components/home/popular-courses'))
-const HomeTrainingPrograms = loadSection<{ courses: Course[] }>(() => import('@/components/home/training-programs'))
+const HomePopularCourse = loadSection<{ courses: Course[]; isLoading?: boolean; error?: string | null; onRetry?: () => void }>(() => import('@/components/home/popular-courses'))
+const HomeTrainingPrograms = loadSection<{ courses: Course[]; coursesLoading?: boolean }>(() => import('@/components/home/training-programs'))
 const HomeTestimonial = loadSection(() => import('@/components/home/testimonial'))
 const HomeOurMentors = loadSection(() => import('@/components/home/mentors'))
 const HomeNewsLetter = loadSection(() => import('@/components/home/newsletter'))
@@ -112,6 +113,12 @@ const PUBLIC_PAGE_META: Array<{ pattern: RegExp; description: string }> = [
 const App: React.FC<AppProps> = ({ darkMode, onToggleDarkMode }) => {
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname)
   const [homeCourses, setHomeCourses] = useState<Course[] | null>(null)
+  const [coursesError, setCoursesError] = useState<string | null>(null)
+  const [coursesAttempt, setCoursesAttempt] = useState(0)
+  const retryCourses = () => {
+    setCoursesError(null)
+    setCoursesAttempt((value) => value + 1)
+  }
   const isAdminPath = /^\/admin(?:\/|$)/.test(currentPath)
   const isDashboardPath = /^\/(?:dashboard|calendar|enrollments|classes|explore-courses|explore-classes|study-planner|quizzes|purchases|profile|payment-history|account\/(?:courses|classes)\/\d+)\/?$/.test(currentPath)
   const isSecurityPath = /^\/security\/?$/.test(currentPath)
@@ -221,18 +228,20 @@ const App: React.FC<AppProps> = ({ darkMode, onToggleDarkMode }) => {
     if (isAdminPath || isDashboardPath || isTutorPath || isSecurityPath || isPracticeCatalogPath || practiceExamMatch || isAboutPath || isBookstorePath || isContactPath || isSignInPath || isCourseCartPath || courseMatch) return
 
     let isCurrent = true
-    getCourses()
+    withTimeout(getCourses())
       .then((courses) => {
-        if (isCurrent) setHomeCourses(courses)
+        if (!isCurrent) return
+        setHomeCourses(courses)
+        setCoursesError(null)
       })
-      .catch(() => {
-        if (isCurrent) setHomeCourses([])
+      .catch((error) => {
+        if (isCurrent) setCoursesError(error instanceof Error ? error.message : 'Unable to load courses.')
       })
 
     return () => {
       isCurrent = false
     }
-  }, [currentPath, isAboutPath, isAdminPath, isBookstorePath, isContactPath, isCourseCartPath, isDashboardPath, isPracticeCatalogPath, isSecurityPath, isTutorPath, practiceExamMatch])
+  }, [currentPath, isAboutPath, isAdminPath, isBookstorePath, isContactPath, isCourseCartPath, isDashboardPath, isPracticeCatalogPath, isSecurityPath, isTutorPath, practiceExamMatch, coursesAttempt])
 
   const isHomePath = /^\/?$/.test(currentPath)
 
@@ -250,10 +259,10 @@ const App: React.FC<AppProps> = ({ darkMode, onToggleDarkMode }) => {
   if (practiceExamMatch) return <RouteSuspense path={currentPath}><PracticeExamPlayer examId={Number(practiceExamMatch[1])} darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
   if (isAboutPath) return <RouteSuspense path={currentPath}><InfoPage kind="about" darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
   if (isBookstorePath) return <RouteSuspense path={currentPath}><BookstorePage darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
-  if (isCourseMarketplacePath) return <RouteSuspense path={currentPath}><CourseMarketplacePage courses={homeCourses ?? []} darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} isLoading={homeCourses === null} /></RouteSuspense>
+  if (isCourseMarketplacePath) return <RouteSuspense path={currentPath}><CourseMarketplacePage courses={homeCourses ?? []} darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} isLoading={homeCourses === null && !coursesError} error={homeCourses === null ? coursesError : null} onRetry={retryCourses} /></RouteSuspense>
   if (isCourseCartPath) return <RouteSuspense path={currentPath}><CourseCartPage darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
   if (isCheckoutPath) return <RouteSuspense path={currentPath}><CheckoutPage darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
-  if (isTrainingProgramsPath) return <RouteSuspense path={currentPath}><TrainingProgramsPage courses={homeCourses ?? []} darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} programId={trainingProgramMatch ? decodeURIComponent(trainingProgramMatch[1]) : undefined} classId={trainingClassMatch ? Number(trainingClassMatch[1]) : undefined} /></RouteSuspense>
+  if (isTrainingProgramsPath) return <RouteSuspense path={currentPath}><TrainingProgramsPage courses={homeCourses ?? []} coursesLoading={homeCourses === null && !coursesError} coursesError={homeCourses === null ? coursesError : null} onRetryCourses={retryCourses} darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} programId={trainingProgramMatch ? decodeURIComponent(trainingProgramMatch[1]) : undefined} classId={trainingClassMatch ? Number(trainingClassMatch[1]) : undefined} /></RouteSuspense>
   if (isContactPath) return <RouteSuspense path={currentPath}><InfoPage kind="contact" darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /></RouteSuspense>
   if (isSignInPath) return <RouteTransition path={currentPath}><Box component="main"><Header darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /><SignInPage mode="sign-in" /><Footer /></Box></RouteTransition>
   if (isSetPasswordPath) return <RouteTransition path={currentPath}><Box component="main"><Header darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} /><SetPasswordPage /><Footer /></Box></RouteTransition>
@@ -273,10 +282,10 @@ const App: React.FC<AppProps> = ({ darkMode, onToggleDarkMode }) => {
         ) : (
           <>
             <HomeHero />
-            <Reveal><HomeDotNetPillars /></Reveal>
+            <Reveal><HomeDotNetPillars courses={homeCourses} error={homeCourses === null ? coursesError : null} onRetry={retryCourses} /></Reveal>
             <Reveal><HomeWhySkillsaint /></Reveal>
-            <Reveal><HomePopularCourse courses={homeCourses ?? []} /></Reveal>
-            <Reveal><HomeTrainingPrograms courses={homeCourses ?? []} /></Reveal>
+            <Reveal><HomePopularCourse courses={homeCourses ?? []} isLoading={homeCourses === null && !coursesError} error={homeCourses === null ? coursesError : null} onRetry={retryCourses} /></Reveal>
+            <Reveal><HomeTrainingPrograms courses={homeCourses ?? []} coursesLoading={homeCourses === null && !coursesError} /></Reveal>
             <Reveal><HomeFeature /></Reveal>
             <Reveal><HomeTestimonial /></Reveal>
             <Reveal><HomeOurMentors /></Reveal>

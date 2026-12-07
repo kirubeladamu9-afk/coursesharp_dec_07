@@ -7,12 +7,15 @@ import Container from '@mui/material/Container'
 import Divider from '@mui/material/Divider'
 import Grid from '@mui/material/Grid'
 import IconButton from '@mui/material/IconButton'
+import Skeleton from '@mui/material/Skeleton'
 import Stack from '@mui/material/Stack'
 import Typography from '@mui/material/Typography'
 import { CheckCircleIcon } from '@heroicons/react/24/solid'
 import { ChevronRightIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { type FC, useEffect, useMemo, useState } from 'react'
 import { toast } from '@/components/toast'
+import { ResourceError } from '@/components/resource-error'
+import { withTimeout } from '@/lib/use-async-resource'
 import EnrollmentModal from '@/components/course/enrollment-modal'
 import { getPublicClasses, type PublicClass } from '@/services/api'
 import { type Course } from '@/interfaces/course'
@@ -221,10 +224,11 @@ interface ProgramCardProps {
   program: ProgramDefinition
   classes: PublicClass[]
   courses: Course[]
+  isPricingLoading?: boolean
   onEnroll: (classRecord?: PublicClass, preferInternational?: boolean) => void
 }
 
-export const ProgramCard: FC<ProgramCardProps> = ({ program, classes, courses, onEnroll }) => {
+export const ProgramCard: FC<ProgramCardProps> = ({ program, classes, courses, onEnroll, isPricingLoading = false }) => {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false)
   const priceSummary = getProgramPriceSummary(program, classes, courses)
   const [grade, setGrade] = useState<MinistryGrade>(6)
@@ -239,7 +243,7 @@ export const ProgramCard: FC<ProgramCardProps> = ({ program, classes, courses, o
         </Box>
         <Typography component="h3" variant="h4" sx={{ fontSize: '1.4rem', mb: 0.75 }}>{program.title}</Typography>
         <Stack direction="row" alignItems="baseline" spacing={0.5} sx={{ mb: 2 }}>
-          <Typography variant="h6" color="primary.main" sx={{ fontWeight: 700 }}>{priceSummary ? `From ${formatEnrollmentPrice(priceSummary.amount)}` : 'Pricing unavailable'}</Typography>
+          <Typography variant="h6" color="primary.main" sx={{ fontWeight: 700 }}>{isPricingLoading && !priceSummary ? <Skeleton width={120} aria-label="Loading price" /> : priceSummary ? `From ${formatEnrollmentPrice(priceSummary.amount)}` : 'Pricing unavailable'}</Typography>
           {priceSummary && <Typography color="text.secondary" variant="caption">{priceSummary.detail}</Typography>}
         </Stack>
         <Typography color="text.secondary" variant="body2" sx={{ minHeight: 68, lineHeight: 1.55, mb: 2 }}>{program.description}</Typography>
@@ -260,25 +264,33 @@ export const ProgramCard: FC<ProgramCardProps> = ({ program, classes, courses, o
 
 interface HomeTrainingProgramsProps {
   courses: Course[]
+  coursesLoading?: boolean
 }
 
-const HomeTrainingPrograms: FC<HomeTrainingProgramsProps> = ({ courses }) => {
+const HomeTrainingPrograms: FC<HomeTrainingProgramsProps> = ({ courses, coursesLoading = false }) => {
   const [liveClasses, setLiveClasses] = useState<PublicClass[]>([])
+  const [classesLoading, setClassesLoading] = useState(true)
+  const [classesError, setClassesError] = useState<string | null>(null)
+  const [classesAttempt, setClassesAttempt] = useState(0)
   const [enrollmentCourse, setEnrollmentCourse] = useState<CheckoutCourse | null>(null)
   const [enrollmentClassId, setEnrollmentClassId] = useState<number | null>(null)
   const [enrollmentScheduleLabel, setEnrollmentScheduleLabel] = useState<string | undefined>()
 
   useEffect(() => {
     let isCurrent = true
-    getPublicClasses().then((records) => {
+    setClassesLoading(true)
+    setClassesError(null)
+    withTimeout(getPublicClasses()).then((records) => {
       if (isCurrent) setLiveClasses(records)
-    }).catch(() => {
-      if (isCurrent) setLiveClasses([])
+    }).catch((error) => {
+      if (isCurrent) setClassesError(error instanceof Error ? error.message : 'Unable to load class schedules.')
+    }).finally(() => {
+      if (isCurrent) setClassesLoading(false)
     })
     return () => {
       isCurrent = false
     }
-  }, [])
+  }, [classesAttempt])
 
   const classesByProgram = useMemo(() => {
     const result = {} as Record<ProgramId, PublicClass[]>
@@ -320,8 +332,9 @@ const HomeTrainingPrograms: FC<HomeTrainingProgramsProps> = ({ courses }) => {
           </Box>
           <Typography color="text.secondary" variant="body2" sx={{ maxWidth: 180 }}>Small groups. Expert tutors. Real progress.</Typography>
         </Stack>
+        {classesError && <Box sx={{ mb: 2 }}><ResourceError title="Class schedules are unavailable" message={classesError} onRetry={() => setClassesAttempt((value) => value + 1)} /></Box>}
         <Grid container spacing={2} alignItems="stretch">
-          {programs.map((program) => <Grid key={program.id} item xs={12} sm={6} lg={4}><ProgramCard program={program} classes={classesByProgram[program.id]} courses={courses} onEnroll={handleEnroll} /></Grid>)}
+          {programs.map((program) => <Grid key={program.id} item xs={12} sm={6} lg={4}><ProgramCard program={program} classes={classesByProgram[program.id]} courses={courses} isPricingLoading={coursesLoading || classesLoading} onEnroll={handleEnroll} /></Grid>)}
         </Grid>
       </Container>
       {enrollmentCourse && <EnrollmentModal course={enrollmentCourse} classId={enrollmentClassId} scheduleLabel={enrollmentScheduleLabel} open={Boolean(enrollmentCourse)} onClose={closeEnrollment} />}

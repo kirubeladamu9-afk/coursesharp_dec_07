@@ -11,6 +11,8 @@ import Typography from '@mui/material/Typography'
 import { ArrowLeftIcon, ArrowRightIcon } from '@heroicons/react/24/outline'
 
 import { CourseCardItem } from '@/components/course'
+import { CatalogSkeletonGrid } from '@/components/course/catalog-skeleton'
+import { ResourceError } from '@/components/resource-error'
 const StyledDots = styled('ul')(({ theme }) => ({
   '&.slick-dots': {
     position: 'absolute',
@@ -27,13 +29,15 @@ const StyledDots = styled('ul')(({ theme }) => ({
   },
 }))
 
-const HomePopularCourse: FC<{ courses: Course[] }> = ({ courses }) => {
+const HomePopularCourse: FC<{ courses: Course[]; isLoading?: boolean; error?: string | null; onRetry?: () => void }> = ({ courses, isLoading = false, error = null, onRetry }) => {
   const theme = useTheme()
   const matchMobileView = useMediaQuery(theme.breakpoints.down('md'))
 
   const sliderRef = useRef<Slider | null>(null)
   const [currentSlide, setCurrentSlide] = useState(0)
 
+  if (isLoading) return <Container maxWidth="lg" sx={{ py: { xs: 6, md: 8 } }}><CatalogSkeletonGrid label="Loading popular courses" /></Container>
+  if (error && onRetry) return <Container maxWidth="lg" sx={{ py: { xs: 4, md: 6 } }}><ResourceError title="Popular courses are unavailable" message={error} onRetry={onRetry} /></Container>
   if (courses.length === 0) return null
 
   const slidesToShow = matchMobileView ? 1 : Math.min(3, courses.length)

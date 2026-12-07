@@ -39,12 +39,17 @@ import TrainingProgramDetailPage from './training-program-detail-page'
 import TrainingClassDetailPage from './training-class-detail-page'
 import { navigateTo } from '@/lib/navigation'
 import { toast } from '@/components/toast'
+import { ResourceError } from '@/components/resource-error'
+import { withTimeout } from '@/lib/use-async-resource'
 import { LimitedTextField } from '../forms/limited-text-field'
 import { formatClassPriceUnit, formatEnrollmentPrice } from '@/lib/pricing'
 import { getWaitlistEmailHref } from '@/lib/waitlist'
 
 interface TrainingProgramsPageProps {
   courses: Course[]
+  coursesLoading?: boolean
+  coursesError?: string | null
+  onRetryCourses?: () => void
   darkMode: boolean
   onToggleDarkMode: () => void
   programId?: string
@@ -117,7 +122,7 @@ const ProgramClassCard: FC<ProgramClassCardProps> = ({ listing: { program, class
   </Box>
 }
 
-const TrainingProgramsPage: FC<TrainingProgramsPageProps> = ({ courses, darkMode, onToggleDarkMode, programId, classId }) => {
+const TrainingProgramsPage: FC<TrainingProgramsPageProps> = ({ courses, coursesLoading = false, coursesError = null, onRetryCourses, darkMode, onToggleDarkMode, programId, classId }) => {
   const [search, setSearch] = useState('')
   const [priceRange, setPriceRange] = useState<[number, number] | null>(null)
   const [selectedProgramIds, setSelectedProgramIds] = useState<string[]>([])
@@ -130,6 +135,11 @@ const TrainingProgramsPage: FC<TrainingProgramsPageProps> = ({ courses, darkMode
   const pageSize = 6
   const [liveClasses, setLiveClasses] = useState<PublicClass[]>([])
   const [classesLoading, setClassesLoading] = useState(true)
+  const [classesError, setClassesError] = useState<string | null>(null)
+  const [classesAttempt, setClassesAttempt] = useState(0)
+  const retryClasses = () => setClassesAttempt((value) => value + 1)
+  const loadError = classesError ?? coursesError
+  const retryAll = () => { retryClasses(); onRetryCourses?.() }
   const [enrollmentCourse, setEnrollmentCourse] = useState<CheckoutCourse | null>(null)
   const [enrollmentClassId, setEnrollmentClassId] = useState<number | null>(null)
   const [enrollmentScheduleLabel, setEnrollmentScheduleLabel] = useState<string | undefined>()
@@ -146,21 +156,19 @@ const TrainingProgramsPage: FC<TrainingProgramsPageProps> = ({ courses, darkMode
 
   useEffect(() => {
     let isCurrent = true
-    getPublicClasses().then((records) => {
-      if (isCurrent) {
-        setLiveClasses(records)
-        setClassesLoading(false)
-      }
-    }).catch(() => {
-      if (isCurrent) {
-        setLiveClasses([])
-        setClassesLoading(false)
-      }
+    setClassesLoading(true)
+    setClassesError(null)
+    withTimeout(getPublicClasses()).then((records) => {
+      if (isCurrent) setLiveClasses(records)
+    }).catch((error) => {
+      if (isCurrent) setClassesError(error instanceof Error ? error.message : 'Unable to load classes.')
+    }).finally(() => {
+      if (isCurrent) setClassesLoading(false)
     })
     return () => {
       isCurrent = false
     }
-  }, [])
+  }, [classesAttempt])
 
   const visibleListings = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
@@ -256,7 +264,7 @@ const TrainingProgramsPage: FC<TrainingProgramsPageProps> = ({ courses, darkMode
 
   return <Box sx={{ minHeight: '100vh', backgroundColor: 'background.default' }}>
     <Header darkMode={darkMode} onToggleDarkMode={onToggleDarkMode} />
-    <Box component="main">{classId !== undefined ? (classesLoading ? <Container maxWidth="lg" sx={{ py: 12 }}><CatalogSkeletonGrid label="Loading class" /></Container> : selectedClassListing ? <TrainingClassDetailPage program={selectedClassListing.program} classRecord={selectedClassListing.classRecord} description={selectedClassListing.description} onBackToProgram={() => navigateTo(`/training-programs/${selectedClassListing.program.id}`)} onEnroll={handleEnroll} /> : <Container maxWidth="lg" sx={{ py: 12, textAlign: 'center' }}><Typography variant="h4" sx={{ mb: 2 }}>Class not found</Typography><Button onClick={() => navigateTo('/training-programs')}>Back to programs</Button></Container>) : programId ? <TrainingProgramDetailPage program={selectedProgram} classes={selectedProgramClasses} priceSummary={selectedProgramPriceSummary} onBack={() => navigateTo('/training-programs')} onEnrollClass={handleEnroll} onEnrollProgram={() => handleEnroll(undefined, true)} /> : <>
+    <Box component="main">{classId !== undefined ? (classesLoading || coursesLoading ? <Container maxWidth="lg" sx={{ py: 12 }}><CatalogSkeletonGrid label="Loading class" /></Container> : loadError ? <Container maxWidth="lg" sx={{ py: 8 }}><ResourceError title="This class is unavailable" message={loadError} onRetry={retryAll} /></Container> : selectedClassListing ? <TrainingClassDetailPage program={selectedClassListing.program} classRecord={selectedClassListing.classRecord} description={selectedClassListing.description} onBackToProgram={() => navigateTo(`/training-programs/${selectedClassListing.program.id}`)} onEnroll={handleEnroll} /> : <Container maxWidth="lg" sx={{ py: 12, textAlign: 'center' }}><Typography variant="h4" sx={{ mb: 2 }}>Class not found</Typography><Button onClick={() => navigateTo('/training-programs')}>Back to programs</Button></Container>) : programId ? <TrainingProgramDetailPage program={selectedProgram} classes={selectedProgramClasses} priceSummary={selectedProgramPriceSummary} onBack={() => navigateTo('/training-programs')} onEnrollClass={handleEnroll} onEnrollProgram={() => handleEnroll(undefined, true)} /> : <>
       <Box sx={{ position: 'relative', overflow: 'hidden', color: 'common.white', background: (theme) => theme.palette.mode === 'dark' ? 'linear-gradient(120deg, #102b3f 0%, #0b514b 100%)' : 'linear-gradient(120deg, #102b3f 0%, #12685d 68%, #168276 100%)' }}>
         <Box aria-hidden="true" sx={{ position: 'absolute', width: 440, height: 440, borderRadius: '50%', right: { xs: -240, md: -90 }, top: -225, border: '1px solid rgba(255,255,255,.12)', boxShadow: '0 0 0 48px rgba(255,255,255,.035), 0 0 0 96px rgba(255,255,255,.025)' }} />
         <Container maxWidth="lg" sx={{ position: 'relative', py: { xs: 6, md: 9 } }}>
@@ -310,7 +318,7 @@ const TrainingProgramsPage: FC<TrainingProgramsPageProps> = ({ courses, darkMode
               {activeFilters.map((filter) => <Chip key={`${filter.key}-${filter.value}`} size="small" label={filter.label} onDelete={() => { filter.remove(); setCurrentPage(1) }} color="primary" variant="outlined" />)}
               <Button size="small" onClick={clearFilters}>Clear all</Button>
             </Stack>}
-            {classesLoading ? <CatalogSkeletonGrid label="Loading programs" /> : visibleListings.length ? <>
+            {classesLoading || coursesLoading ? <CatalogSkeletonGrid label="Loading programs" /> : loadError ? <ResourceError title="Programs are unavailable" message={loadError} onRetry={retryAll} /> : visibleListings.length ? <>
               <Box sx={viewMode === 'grid' ? { display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))', md: 'repeat(3, minmax(0, 1fr))' }, gap: { xs: 1, md: 2 } } : { display: 'grid', gridTemplateColumns: '1fr', gap: 1 }}>
                 {pageListings.map((listing) => <ProgramClassCard key={listing.classRecord.id} listing={listing} onEnroll={handleEnroll} viewMode={viewMode} isFavorite={favorites.includes(String(listing.classRecord.id))} onToggleFavorite={toggleFavorite} />)}
               </Box>
