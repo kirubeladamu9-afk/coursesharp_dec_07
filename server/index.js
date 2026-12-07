@@ -61,6 +61,16 @@ app.use(helmet({
   },
 }))
 app.use(compression())
+app.use((request, response, next) => {
+  const startedAt = process.hrtime.bigint()
+  response.on('finish', () => {
+    const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6
+    const path = request.originalUrl.split('?')[0]
+    if (!path.startsWith('/api/') || path === '/api/health') return
+    console.log(JSON.stringify({ type: 'api_timing', method: request.method, path, status: response.statusCode, durationMs: Math.round(durationMs) }))
+  })
+  next()
+})
 const port = Number(process.env.PORT ?? 3001)
 const distDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist')
 const isTestChapa = process.env.CHAPA_MODE !== 'live'
@@ -1036,6 +1046,12 @@ const initializeDatabase = async () => {
   await sql`CREATE INDEX IF NOT EXISTS student_lesson_progress_enrollment_idx ON student_lesson_progress(enrollment_id, last_accessed_at DESC)`
   await sql`CREATE INDEX IF NOT EXISTS quiz_attempts_enrollment_lesson_idx ON quiz_attempts(enrollment_id, lesson_id, submitted_at DESC)`
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS quiz_attempts_one_open_attempt_idx ON quiz_attempts(enrollment_id, lesson_id) WHERE submitted_at IS NULL`
+  await sql`CREATE INDEX IF NOT EXISTS enrollments_user_idx ON enrollments(user_id, class_status)`
+  await sql`CREATE INDEX IF NOT EXISTS enrollments_payment_idx ON enrollments(payment_id) WHERE payment_id IS NOT NULL`
+  await sql`CREATE INDEX IF NOT EXISTS enrollments_class_status_idx ON enrollments(class_id, class_status)`
+  await sql`CREATE INDEX IF NOT EXISTS class_attendance_enrollment_idx ON class_attendance(enrollment_id)`
+  await sql`CREATE INDEX IF NOT EXISTS payments_user_status_idx ON payments(user_id, status)`
+  await sql`CREATE INDEX IF NOT EXISTS payments_paid_idx ON payments(paid_at) WHERE status = 'paid'`
 
   await sql`
     CREATE TABLE IF NOT EXISTS study_plans (
@@ -8302,7 +8318,8 @@ app.post('/api/auth/sign-out', async (request, response) => {
   return response.status(204).end()
 })
 
-app.use(express.static(distDirectory))
+app.use('/assets', express.static(path.join(distDirectory, 'assets'), { immutable: true, maxAge: '365d' }))
+app.use(express.static(distDirectory, { index: false }))
 app.get(/^(?!\/api(?:\/|$)).*/, (_request, response) => response.sendFile(path.join(distDirectory, 'index.html')))
 
 app.use((error, _request, response, _next) => {
