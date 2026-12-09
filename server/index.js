@@ -2885,8 +2885,11 @@ app.get('/api/students', requireAuthenticated, async (request, response) => {
 })
 
 app.get('/api/gamification', requireAuthenticated, async (request, response) => {
+  const t0 = Date.now()
   await syncGamificationActivityThrottled()
+  const t1 = Date.now()
   const { stats, challengeResults } = await syncGamificationForUser(request.userId)
+  const t2 = Date.now()
   const badgesQuery = sql`
     SELECT id, name, icon, description, criteria
     FROM gamification_badges
@@ -2945,6 +2948,7 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
     WHERE user_id = ${request.userId}
   `
   const [badges, achievements, classContextRows, classRanks] = await Promise.all([badgesQuery, achievementsQuery, classContextQuery, classRanksQuery])
+  const t3 = Date.now()
   const classContext = classContextRows[0]
   const leaderboard = await sql`
     WITH cohort_users AS (
@@ -2977,6 +2981,7 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
     FROM cohort_scores
     ORDER BY rank
   `
+  console.log(`[timing gamification] throttled=${t1 - t0}ms userSync=${t2 - t1}ms parallelReads=${t3 - t2}ms leaderboard=${Date.now() - t3}ms`)
   return response.json({
     stats,
     badges,
