@@ -1,7 +1,7 @@
 import { AcademicCapIcon, ArrowRightIcon, BookOpenIcon, CalendarDaysIcon, CheckCircleIcon, ClipboardDocumentCheckIcon, FireIcon, PlayIcon } from '@heroicons/react/24/outline'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Theme } from '@mui/material/styles'
-import { Box, Button, Chip, LinearProgress, Paper, Stack, Typography } from '@mui/material'
+import { Box, Button, Chip, LinearProgress, Paper, Skeleton, Stack, Typography } from '@mui/material'
 import { ClockIcon, SparklesIcon } from '@heroicons/react/24/outline'
 import WarningAmberOutlinedIcon from '@mui/icons-material/WarningAmberOutlined'
 
@@ -110,6 +110,22 @@ const LearningCompleteBanner = ({ lessonCount, averageQuizScore, learningStreak 
     </Box>
   </Stack>
 </Paper>
+
+export const StudentOverviewSkeleton = () => <Box role="status" aria-busy="true" aria-label="Loading your dashboard" sx={{ maxWidth: 1260, mx: 'auto', pb: 2 }}>
+  <Box sx={{ mb: 3 }}>
+    <Skeleton variant="text" width={190} height={22} />
+    <Skeleton variant="text" width={330} height={52} />
+    <Skeleton variant="text" width={260} height={24} />
+  </Box>
+  <Skeleton variant="rounded" height={230} sx={{ mb: 2.25, borderRadius: { xs: 3.5, md: 4.5 } }} />
+  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }, gap: { xs: 1.5, sm: 2.25 }, mb: 2.25 }}>
+    {Array.from({ length: 4 }, (_, index) => <Skeleton key={index} variant="rounded" height={112} sx={{ borderRadius: 3.5 }} />)}
+  </Box>
+  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.55fr) minmax(280px, .9fr)' }, gap: 2.25 }}>
+    <Skeleton variant="rounded" height={320} sx={{ borderRadius: 3.5 }} />
+    <Skeleton variant="rounded" height={320} sx={{ borderRadius: 3.5 }} />
+  </Box>
+</Box>
 
 const StudentDashboardOverview = ({ displayName, courses, classes, lessonCount, averageQuizScore, quizCount, quizAverageNeedsAttention, learningStreak, enrollmentCount, session, readiness, onOpenCourse, onOpenClass, onSelectView, children }: StudentDashboardOverviewProps) => {
   const learningItems: LearningSlide[] = [
