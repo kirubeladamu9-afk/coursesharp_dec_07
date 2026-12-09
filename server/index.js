@@ -2203,30 +2203,32 @@ const syncGamificationForUser = async (userId) => {
 }
 
 const readGamificationForUser = async (userId) => {
-  const selectedChallenges = await readSelectedGamificationChallenges()
-  const [periods] = await sql`SELECT CURRENT_DATE::TEXT AS today, date_trunc('week', CURRENT_DATE)::DATE::TEXT AS week`
-  const completions = await sql`
-    SELECT challenge_id AS "challengeId", period_key AS "periodKey", completed_at AS "completedAt"
-    FROM gamification_challenge_completions
-    WHERE user_id = ${userId} AND period_key IN (${periods.today}, ${periods.week})
-  `
+  const [selectedChallenges, [periods], completions, [storedStats], [activityCounts]] = await Promise.all([
+    readSelectedGamificationChallenges(),
+    sql`SELECT CURRENT_DATE::TEXT AS today, date_trunc('week', CURRENT_DATE)::DATE::TEXT AS week`,
+    sql`
+      SELECT challenge_id AS "challengeId", period_key AS "periodKey", completed_at AS "completedAt"
+      FROM gamification_challenge_completions
+      WHERE user_id = ${userId} AND period_key IN (CURRENT_DATE::TEXT, date_trunc('week', CURRENT_DATE)::DATE::TEXT)
+    `,
+    sql`
+      SELECT xp, points, current_streak, longest_streak
+      FROM gamification_student_stats
+      WHERE user_id = ${userId}
+    `,
+    sql`
+      SELECT COUNT(*) FILTER (WHERE source_type = 'lesson')::INTEGER AS "lessonCount",
+             COUNT(*) FILTER (WHERE source_type = 'quiz')::INTEGER AS "quizCount",
+             COUNT(*) FILTER (WHERE source_type = 'live')::INTEGER AS "liveCount"
+      FROM gamification_activity_rewards
+      WHERE user_id = ${userId}
+    `,
+  ])
   const challengeResults = selectedChallenges.map((challenge) => {
     const periodKey = challenge.type === 'daily' ? periods.today : periods.week
     const completion = completions.find((row) => row.challengeId === challenge.id && row.periodKey === periodKey)
     return { ...challenge, completed: Boolean(completion), completedAt: completion?.completedAt ?? null }
   })
-  const [storedStats] = await sql`
-    SELECT xp, points, current_streak, longest_streak
-    FROM gamification_student_stats
-    WHERE user_id = ${userId}
-  `
-  const [activityCounts] = await sql`
-    SELECT COUNT(*) FILTER (WHERE source_type = 'lesson')::INTEGER AS "lessonCount",
-           COUNT(*) FILTER (WHERE source_type = 'quiz')::INTEGER AS "quizCount",
-           COUNT(*) FILTER (WHERE source_type = 'live')::INTEGER AS "liveCount"
-    FROM gamification_activity_rewards
-    WHERE user_id = ${userId}
-  `
   const xp = Number(storedStats?.xp ?? 0)
   const level = getGamificationLevelInfo(xp)
   return {
