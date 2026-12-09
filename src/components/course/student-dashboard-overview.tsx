@@ -1,5 +1,5 @@
 import { AcademicCapIcon, ArrowRightIcon, BookOpenIcon, CalendarDaysIcon, CheckCircleIcon, ClipboardDocumentCheckIcon, FireIcon, PlayIcon } from '@heroicons/react/24/outline'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Theme } from '@mui/material/styles'
 import { Box, Button, Chip, LinearProgress, Paper, Stack, Typography } from '@mui/material'
 import { ClockIcon, SparklesIcon } from '@heroicons/react/24/outline'
@@ -82,6 +82,8 @@ interface StudentDashboardOverviewProps {
   children: ReactNode
 }
 
+const SLIDE_FADE_MS = 600
+
 const heroGradient = (theme: Theme) => theme.palette.mode === 'dark' ? 'linear-gradient(120deg, #103b39 0%, #145d53 58%, #147b68 100%)' : 'linear-gradient(120deg, #123e3a 0%, #17675c 58%, #168773 100%)'
 
 const LearningCompleteBanner = ({ lessonCount, averageQuizScore, learningStreak }: { lessonCount: number; averageQuizScore: number | null; learningStreak: number }) => <Paper elevation={0} sx={{ p: { xs: 2.5, sm: 3.5, md: 4 }, mb: 2.25, borderRadius: { xs: 3.5, md: 4.5 }, color: '#fff', background: heroGradient }}>
@@ -114,15 +116,60 @@ const StudentDashboardOverview = ({ displayName, courses, classes, lessonCount, 
   const incompleteItems = learningItems.filter((item) => item.progress < 100)
   const slideCount = incompleteItems.length
   const [slideIndex, setSlideIndex] = useState(0)
+  const [isBannerPaused, setIsBannerPaused] = useState(false)
   useEffect(() => {
-    if (slideCount < 2) return
+    if (slideCount < 2 || isBannerPaused) return
     const timer = window.setInterval(() => setSlideIndex((index) => (index + 1) % slideCount), 6000)
     return () => window.clearInterval(timer)
-  }, [slideCount])
+  }, [slideCount, isBannerPaused])
   const activeSlide = slideCount ? incompleteItems[slideIndex % slideCount] : undefined
-  const featuredLearning = activeSlide
-  const featuredClass = activeSlide?.kind === 'class' ? activeSlide : undefined
-  const featuredCourse = activeSlide?.kind === 'course' ? activeSlide : undefined
+  const lastSlideRef = useRef(activeSlide)
+  const [outgoingSlide, setOutgoingSlide] = useState<LearningSlide>()
+  useEffect(() => {
+    const previousSlide = lastSlideRef.current
+    lastSlideRef.current = activeSlide
+    if (!previousSlide || previousSlide.key === activeSlide?.key) return
+    setOutgoingSlide(previousSlide)
+    const timer = window.setTimeout(() => setOutgoingSlide(undefined), SLIDE_FADE_MS)
+    return () => window.clearTimeout(timer)
+  }, [activeSlide?.key])
+
+  const renderLearningSlide = (featuredLearning: LearningSlide | undefined) => {
+    const featuredClass = featuredLearning?.kind === 'class' ? featuredLearning : undefined
+    const featuredCourse = featuredLearning?.kind === 'course' ? featuredLearning : undefined
+    return <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'stretch', md: 'center' }} spacing={3} sx={{ position: 'relative', p: { xs: 2.5, sm: 3.5, md: 4 } }}>
+      <Box sx={{ flex: 1, minWidth: 0, maxWidth: 650 }}>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2 }}>
+          <Chip size="small" icon={<AcademicCapIcon className="h-6 w-6" />} label={featuredLearning ? featuredClass ? 'PICK UP YOUR CLASS' : 'PICK UP WHERE YOU LEFT OFF' : 'YOUR LEARNING PLAN'} sx={{ color: '#e6fff8', bgcolor: 'rgba(255,255,255,.13)', '& .MuiChip-icon': { color: 'inherit' }, fontWeight: 700, letterSpacing: '.04em' }} />
+        </Stack>
+        <Typography variant="h4" sx={{ fontSize: { xs: '1.55rem', sm: '2rem' }, fontWeight: 800, letterSpacing: '-.035em', lineHeight: 1.2 }}>
+          {featuredLearning?.title ?? 'Your next chapter starts here'}
+        </Typography>
+        <Typography sx={{ mt: 1, color: 'rgba(255,255,255,.76)', maxWidth: 540 }}>
+          {featuredLearning ? featuredLearning.meta : 'Explore your learning plan and find a course to get started.'}
+        </Typography>
+        {featuredLearning && <Box sx={{ mt: 3, maxWidth: 480 }}>
+          <Stack direction="row" justifyContent="space-between" sx={{ mb: .8 }}>
+            <Typography variant="body2" sx={{ color: 'rgba(255,255,255,.78)' }}>{featuredClass ? 'Class progress' : 'Course progress'}</Typography>
+            <Typography variant="body2" sx={{ fontWeight: 800 }}>{featuredLearning.progress}%</Typography>
+          </Stack>
+          <LinearProgress variant="determinate" value={featuredLearning.progress} sx={{ height: 8, borderRadius: 5, bgcolor: 'rgba(255,255,255,.22)', '& .MuiLinearProgress-bar': { borderRadius: 5, bgcolor: '#b8f0d9' } }} />
+        </Box>}
+        <Button variant="contained" endIcon={<PlayIcon className="h-6 w-6" />} onClick={() => featuredCourse ? onOpenCourse(featuredCourse.id) : featuredClass ? onOpenClass(featuredClass.id) : onSelectView('explore-courses')} sx={{ mt: 2.5, borderRadius: 2.5, px: 2.25, color: '#12463e', bgcolor: '#fff', fontWeight: 800, boxShadow: 'none', '&:hover': { bgcolor: '#e8f8f2', boxShadow: 'none' } }}>
+          {featuredLearning ? featuredClass ? 'Continue class' : 'Continue learning' : 'Explore courses'}
+        </Button>
+      </Box>
+      <Box sx={{ display: 'flex', justifyContent: { xs: 'flex-start', md: 'center' }, alignItems: 'center', minWidth: { md: 190 }, pr: { md: 2 } }}>
+        <Box sx={{ width: 148, height: 148, borderRadius: '50%', display: 'grid', placeItems: 'center', background: `conic-gradient(#b8f0d9 ${featuredLearning?.progress ?? 0}%, rgba(255,255,255,.17) 0)` }}>
+          <Box sx={{ width: 128, height: 128, borderRadius: '50%', display: 'grid', placeItems: 'center', alignContent: 'center', gap: .25, bgcolor: '#17665b', border: '1px solid rgba(255,255,255,.16)' }}>
+            <CheckCircleIcon style={{ width: 25, height: 25, color: '#b8f0d9' }} />
+            <Typography variant="h4" sx={{ fontWeight: 800, lineHeight: 1.1 }}>{featuredLearning?.progress ?? 0}%</Typography>
+            <Typography variant="caption" sx={{ color: 'rgba(255,255,255,.72)' }}>completed</Typography>
+          </Box>
+        </Box>
+      </Box>
+    </Stack>
+  }
 
   return <Box sx={{ maxWidth: 1260, mx: 'auto', pb: 2 }}>
     <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" alignItems={{ xs: 'stretch', sm: 'flex-end' }} spacing={2.5} sx={{ mb: 3 }}>
@@ -141,40 +188,14 @@ const StudentDashboardOverview = ({ displayName, courses, classes, lessonCount, 
       </Button>
     </Stack>
 
-    {enrollmentCount > 0 && !activeSlide ? <LearningCompleteBanner lessonCount={lessonCount} averageQuizScore={averageQuizScore} learningStreak={learningStreak} /> : <Paper elevation={0} sx={{ position: 'relative', overflow: 'hidden', mb: 2.25, borderRadius: { xs: 3.5, md: 4.5 }, color: '#fff', background: heroGradient }}>
+    {enrollmentCount > 0 && !activeSlide ? <LearningCompleteBanner lessonCount={lessonCount} averageQuizScore={averageQuizScore} learningStreak={learningStreak} /> : <Paper elevation={0} onMouseEnter={() => setIsBannerPaused(true)} onMouseLeave={() => setIsBannerPaused(false)} sx={{ position: 'relative', overflow: 'hidden', mb: 2.25, borderRadius: { xs: 3.5, md: 4.5 }, color: '#fff', background: heroGradient }}>
       <Box aria-hidden="true" sx={{ position: 'absolute', width: 420, height: 420, right: { xs: -250, md: 70 }, top: -280, borderRadius: '50%', border: '1px solid rgba(255,255,255,.11)', boxShadow: '0 0 0 42px rgba(255,255,255,.035), 0 0 0 84px rgba(255,255,255,.025)' }} />
-      <Stack key={activeSlide?.key} direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" alignItems={{ xs: 'stretch', md: 'center' }} spacing={3} sx={{ position: 'relative', p: { xs: 2.5, sm: 3.5, md: 4 }, animation: 'learningSlideIn .5s ease', '@keyframes learningSlideIn': { from: { opacity: 0, transform: 'translateY(6px)' }, to: { opacity: 1, transform: 'none' } } }}>
-        <Box sx={{ flex: 1, minWidth: 0, maxWidth: 650 }}>
-          <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2 }}>
-            <Chip size="small" icon={<AcademicCapIcon className="h-6 w-6" />} label={featuredLearning ? featuredClass ? 'PICK UP YOUR CLASS' : 'PICK UP WHERE YOU LEFT OFF' : 'YOUR LEARNING PLAN'} sx={{ color: '#e6fff8', bgcolor: 'rgba(255,255,255,.13)', '& .MuiChip-icon': { color: 'inherit' }, fontWeight: 700, letterSpacing: '.04em' }} />
-          </Stack>
-          <Typography variant="h4" sx={{ fontSize: { xs: '1.55rem', sm: '2rem' }, fontWeight: 800, letterSpacing: '-.035em', lineHeight: 1.2 }}>
-            {featuredLearning?.title ?? 'Your next chapter starts here'}
-          </Typography>
-          <Typography sx={{ mt: 1, color: 'rgba(255,255,255,.76)', maxWidth: 540 }}>
-            {featuredLearning ? featuredLearning.meta : 'Explore your learning plan and find a course to get started.'}
-          </Typography>
-          {featuredLearning && <Box sx={{ mt: 3, maxWidth: 480 }}>
-            <Stack direction="row" justifyContent="space-between" sx={{ mb: .8 }}>
-              <Typography variant="body2" sx={{ color: 'rgba(255,255,255,.78)' }}>{featuredClass ? 'Class progress' : 'Course progress'}</Typography>
-              <Typography variant="body2" sx={{ fontWeight: 800 }}>{featuredLearning.progress}%</Typography>
-            </Stack>
-            <LinearProgress variant="determinate" value={featuredLearning.progress} sx={{ height: 8, borderRadius: 5, bgcolor: 'rgba(255,255,255,.22)', '& .MuiLinearProgress-bar': { borderRadius: 5, bgcolor: '#b8f0d9' } }} />
-          </Box>}
-          <Button variant="contained" endIcon={<PlayIcon className="h-6 w-6" />} onClick={() => featuredCourse ? onOpenCourse(featuredCourse.id) : featuredClass ? onOpenClass(featuredClass.id) : onSelectView('explore-courses')} sx={{ mt: 2.5, borderRadius: 2.5, px: 2.25, color: '#12463e', bgcolor: '#fff', fontWeight: 800, boxShadow: 'none', '&:hover': { bgcolor: '#e8f8f2', boxShadow: 'none' } }}>
-            {featuredLearning ? featuredClass ? 'Continue class' : 'Continue learning' : 'Explore courses'}
-          </Button>
-        </Box>
-        <Box sx={{ display: 'flex', justifyContent: { xs: 'flex-start', md: 'center' }, alignItems: 'center', minWidth: { md: 190 }, pr: { md: 2 } }}>
-          <Box sx={{ width: 148, height: 148, borderRadius: '50%', display: 'grid', placeItems: 'center', background: `conic-gradient(#b8f0d9 ${featuredLearning?.progress ?? 0}%, rgba(255,255,255,.17) 0)` }}>
-            <Box sx={{ width: 128, height: 128, borderRadius: '50%', display: 'grid', placeItems: 'center', alignContent: 'center', gap: .25, bgcolor: '#17665b', border: '1px solid rgba(255,255,255,.16)' }}>
-              <CheckCircleIcon style={{ width: 25, height: 25, color: '#b8f0d9' }} />
-              <Typography variant="h4" sx={{ fontWeight: 800, lineHeight: 1.1 }}>{featuredLearning?.progress ?? 0}%</Typography>
-              <Typography variant="caption" sx={{ color: 'rgba(255,255,255,.72)' }}>completed</Typography>
-            </Box>
-          </Box>
-        </Box>
-      </Stack>
+      {outgoingSlide && <Box aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', animation: `bannerSlideOut ${SLIDE_FADE_MS}ms ease-in-out forwards`, '@keyframes bannerSlideOut': { from: { opacity: 1 }, to: { opacity: 0 } }, '@media (prefers-reduced-motion: reduce)': { animation: 'none', opacity: 0 } }}>
+        {renderLearningSlide(outgoingSlide)}
+      </Box>}
+      <Box key={activeSlide?.key ?? 'empty'} sx={{ position: 'relative', animation: `bannerSlideIn ${SLIDE_FADE_MS}ms ease-in-out`, '@keyframes bannerSlideIn': { from: { opacity: 0 }, to: { opacity: 1 } }, '@media (prefers-reduced-motion: reduce)': { animation: 'none' } }}>
+        {renderLearningSlide(activeSlide)}
+      </Box>
     </Paper>}
 
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', lg: 'repeat(4, minmax(0, 1fr))' }, gap: { xs: 1.5, sm: 2.25 }, mb: 2.25 }}>
