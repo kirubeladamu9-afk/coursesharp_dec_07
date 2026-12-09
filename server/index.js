@@ -24,7 +24,8 @@ if (!databaseUrl) {
 }
 
 const isLocalDatabase = ['localhost', '127.0.0.1'].includes(new URL(databaseUrl).hostname)
-const sql = postgres(databaseUrl, { max: 10, ssl: isLocalDatabase ? false : 'require', prepare: false })
+const databasePoolSize = 10
+const sql = postgres(databaseUrl, { max: databasePoolSize, ssl: isLocalDatabase ? false : 'require', prepare: false })
 const scrypt = promisify(scryptCallback)
 const app = express()
 const configuredProxyTrust = process.env.TRUST_PROXY
@@ -8442,8 +8443,12 @@ const cleanSecurityRecords = async () => {
   ])
 }
 
+const warmDatabaseConnections = () =>
+  Promise.all(Array.from({ length: databasePoolSize }, () => sql`SELECT 1`))
+
 initializeDatabase()
   .then(async () => {
+    await warmDatabaseConnections()
     void cleanSecurityRecords().catch(() => console.error('Security retention cleanup failed.'))
     startBackgroundJobs()
     const retentionTimer = setInterval(() => void cleanSecurityRecords().catch(() => console.error('Security retention cleanup failed.')), 6 * 60 * 60 * 1000)
