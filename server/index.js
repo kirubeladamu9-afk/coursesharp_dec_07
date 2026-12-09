@@ -8152,23 +8152,25 @@ app.post('/api/auth/sign-in', async (request, response) => {
   const normalizedEmail = email.trim().toLowerCase()
   request.securityDeviceId = getDeviceId(request)
   const metadata = getClientMetadata(request)
-  const [ipFailures] = await sql`
-    SELECT COUNT(*)::INTEGER AS count FROM login_events
-    WHERE client_ip = ${metadata.ip} AND succeeded = false AND created_at > NOW() - INTERVAL '15 minutes'
-  `
+  const [[ipFailures], [user], [accountFailures]] = await Promise.all([
+    sql`
+      SELECT COUNT(*)::INTEGER AS count FROM login_events
+      WHERE client_ip = ${metadata.ip} AND succeeded = false AND created_at > NOW() - INTERVAL '15 minutes'
+    `,
+    sql`
+      SELECT id, name, email, phone, password_hash, role, status, locked_until, account_locked AS "accountLocked", must_reset_password AS "mustResetPassword", one_time_password_expires_at AS "oneTimePasswordExpiresAt", created_at AS "createdAt"
+      FROM users
+      WHERE email = ${normalizedEmail} OR username = ${normalizedEmail}
+    `,
+    sql`
+      SELECT COUNT(*)::INTEGER AS count FROM login_events
+      WHERE email = ${normalizedEmail} AND succeeded = false AND created_at > NOW() - INTERVAL '15 minutes'
+    `,
+  ])
   if (ipFailures.count >= 30) {
     await recordAuthenticationAttempt({ user: null, email: normalizedEmail, succeeded: false, reason: 'ip_rate_limited', request })
     return response.status(429).json({ message: signInFailureMessage, captchaRequired: true })
   }
-  const [user] = await sql`
-    SELECT id, name, email, phone, password_hash, role, status, locked_until, account_locked AS "accountLocked", must_reset_password AS "mustResetPassword", one_time_password_expires_at AS "oneTimePasswordExpiresAt", created_at AS "createdAt"
-    FROM users
-    WHERE email = ${normalizedEmail} OR username = ${normalizedEmail}
-  `
-  const [accountFailures] = await sql`
-    SELECT COUNT(*)::INTEGER AS count FROM login_events
-    WHERE email = ${normalizedEmail} AND succeeded = false AND created_at > NOW() - INTERVAL '15 minutes'
-  `
   if (accountFailures.count >= 3 && getTurnstileSecret() && (!captchaToken || !await verifyTurnstile(captchaToken, metadata.ip))) {
     await recordAuthenticationAttempt({ user, email: normalizedEmail, succeeded: false, reason: 'captcha_failed', request })
     return response.status(401).json({ message: signInFailureMessage, captchaRequired: true })
@@ -8207,10 +8209,10 @@ app.post('/api/auth/sign-in', async (request, response) => {
 
   await sql`UPDATE users SET locked_until = NULL WHERE id = ${user.id}`
   const { password_hash: _passwordHash, locked_until: _lockedUntil, accountLocked: _accountLocked, oneTimePasswordExpiresAt: _oneTimePasswordExpiresAt, ...account } = user
-  await recordAuthenticationAttempt({ user, email: normalizedEmail, succeeded: true, reason: 'success', request })
   const session = await createAuthSession(user.id, user.role, request, sanitizeClientHints(request.body?.clientHints))
   setSecurityCookies(response, session.rawToken, session.deviceId, user.role)
-  return response.json({ user: account })
+  response.json({ user: account })
+  recordAuthenticationAttempt({ user, email: normalizedEmail, succeeded: true, reason: 'success', request }).catch((error) => console.error('Sign-in audit failed', error?.code ?? error?.name ?? 'unknown'))
 })
 
 app.post('/api/auth/change-password', requireAuthenticated, async (request, response) => {

@@ -83,7 +83,7 @@ const SignInPage: FC<SignInPageProps> = ({ mode }) => {
           user.role === 'tutor' && /^\/tutor(?:\/|$)/.test(returnTo)
         ))
         const destination = user.mustResetPassword ? '/security' : canReturnToPath ? returnTo! : user.role === 'admin' ? '/admin' : user.role === 'tutor' ? '/tutor' : '/dashboard'
-        window.setTimeout(() => navigateTo(destination), 400)
+        navigateTo(destination)
         return
       }
       toast.add({
