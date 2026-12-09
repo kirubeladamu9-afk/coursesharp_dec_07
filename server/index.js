@@ -23,7 +23,8 @@ if (!databaseUrl) {
   throw new Error('DATABASE_URL must be set.')
 }
 
-const sql = postgres(databaseUrl, { max: 10, ssl: 'require', prepare: false })
+const isLocalDatabase = ['localhost', '127.0.0.1'].includes(new URL(databaseUrl).hostname)
+const sql = postgres(databaseUrl, { max: 10, ssl: isLocalDatabase ? false : 'require', prepare: false })
 const scrypt = promisify(scryptCallback)
 const app = express()
 const configuredProxyTrust = process.env.TRUST_PROXY
