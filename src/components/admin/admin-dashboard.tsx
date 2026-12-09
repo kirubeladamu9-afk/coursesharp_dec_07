@@ -1019,17 +1019,23 @@ const SelectedStudentStatistics: FC = () => {
   </Paper>
 }
 
+let cachedOverview: AdminDashboardOverview | null = null
+let cachedAtRiskStudents: AtRiskStudent[] | null = null
+
 const OverviewPage: FC<{ displayName: string }> = ({ displayName }) => {
-  const [overview, setOverview] = useState<AdminDashboardOverview | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
+  const [overview, setOverview] = useState<AdminDashboardOverview | null>(cachedOverview)
+  const [isLoading, setIsLoading] = useState(cachedOverview === null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [atRiskStudents, setAtRiskStudents] = useState<AtRiskStudent[]>([])
-  const [atRiskLoading, setAtRiskLoading] = useState(true)
+  const [atRiskStudents, setAtRiskStudents] = useState<AtRiskStudent[]>(cachedAtRiskStudents ?? [])
+  const [atRiskLoading, setAtRiskLoading] = useState(cachedAtRiskStudents === null)
   const [atRiskError, setAtRiskError] = useState<string | null>(null)
   const reloadOverview = async (classId?: number) => {
-    setIsLoading(true)
+    const isUnfiltered = classId === undefined
+    if (!isUnfiltered || cachedOverview === null) setIsLoading(true)
     try {
-      setOverview(await getAdminDashboardOverview(classId))
+      const result = await getAdminDashboardOverview(classId)
+      if (isUnfiltered) cachedOverview = result
+      setOverview(result)
       setLoadError(null)
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : 'Unable to load dashboard data.')
@@ -1039,9 +1045,14 @@ const OverviewPage: FC<{ displayName: string }> = ({ displayName }) => {
   }
 
   const reloadAtRisk = (classId?: number) => {
-    setAtRiskLoading(true)
+    const isUnfiltered = classId === undefined
+    if (!isUnfiltered || cachedAtRiskStudents === null) setAtRiskLoading(true)
     return getAdminAtRiskStudents({ classId, classOnly: true })
-      .then((records) => { setAtRiskStudents(records); setAtRiskError(null) })
+      .then((records) => {
+        if (isUnfiltered) cachedAtRiskStudents = records
+        setAtRiskStudents(records)
+        setAtRiskError(null)
+      })
       .catch((error) => setAtRiskError(error instanceof Error ? error.message : 'Unable to load at-risk students.'))
       .finally(() => setAtRiskLoading(false))
   }

@@ -73,8 +73,16 @@ const getAdminPageTitle = (pathname: string) => {
   return 'Admin Dashboard'
 }
 
+const dashboardPathPattern = /^\/(?:dashboard|calendar|enrollments|classes|explore-courses|explore-classes|study-planner|quizzes|purchases|profile|payment-history|account\/(?:courses|classes)\/\d+)\/?$/
+
+const routeTransitionKey = (path: string) => {
+  if (/^\/admin(?:\/|$)/.test(path)) return 'admin'
+  if (dashboardPathPattern.test(path)) return 'dashboard'
+  return path.split('/')[1] || 'home'
+}
+
 const RouteTransition: React.FC<{ path: string; children: React.ReactNode }> = ({ path, children }) => (
-  <Box key={path.split('/')[1] || 'home'} className="route-transition">{children}</Box>
+  <Box key={routeTransitionKey(path)} className="route-transition">{children}</Box>
 )
 
 const RouteSuspense: React.FC<{ path: string; children: React.ReactNode }> = ({ path, children }) => (
@@ -113,7 +121,7 @@ const App: React.FC<AppProps> = ({ darkMode, onToggleDarkMode }) => {
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname)
   const [homeCourses, setHomeCourses] = useState<Course[] | null>(null)
   const isAdminPath = /^\/admin(?:\/|$)/.test(currentPath)
-  const isDashboardPath = /^\/(?:dashboard|calendar|enrollments|classes|explore-courses|explore-classes|study-planner|quizzes|purchases|profile|payment-history|account\/(?:courses|classes)\/\d+)\/?$/.test(currentPath)
+  const isDashboardPath = dashboardPathPattern.test(currentPath)
   const isSecurityPath = /^\/security\/?$/.test(currentPath)
   const isTutorPath = /^\/tutor(?:\/|$)/.test(currentPath)
   const isPracticeCatalogPath = /^\/practice-exams\/?$/.test(currentPath)
