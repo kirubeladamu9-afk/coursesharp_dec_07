@@ -1,5 +1,5 @@
 import { AcademicCapIcon, ArrowRightIcon, BookOpenIcon, CalendarDaysIcon, CheckCircleIcon, ClipboardDocumentCheckIcon, FireIcon, PlayIcon } from '@heroicons/react/24/outline'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { Theme } from '@mui/material/styles'
 import { Box, Button, Chip, LinearProgress, Paper, Stack, Typography } from '@mui/material'
 import { ClockIcon, SparklesIcon } from '@heroicons/react/24/outline'
@@ -82,7 +82,10 @@ interface StudentDashboardOverviewProps {
   children: ReactNode
 }
 
-const SLIDE_FADE_MS = 600
+const SLIDE_FADE_OUT_MS = 180
+const SLIDE_FADE_IN_MS = 300
+
+const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
 
 const heroGradient = (theme: Theme) => theme.palette.mode === 'dark' ? 'linear-gradient(120deg, #103b39 0%, #145d53 58%, #147b68 100%)' : 'linear-gradient(120deg, #123e3a 0%, #17675c 58%, #168773 100%)'
 
@@ -123,16 +126,33 @@ const StudentDashboardOverview = ({ displayName, courses, classes, lessonCount, 
     return () => window.clearInterval(timer)
   }, [slideCount, isBannerPaused])
   const activeSlide = slideCount ? incompleteItems[slideIndex % slideCount] : undefined
-  const lastSlideRef = useRef(activeSlide)
-  const [outgoingSlide, setOutgoingSlide] = useState<LearningSlide>()
+  const [shownSlide, setShownSlide] = useState(activeSlide)
+  const [slidePhase, setSlidePhase] = useState<'idle' | 'out' | 'in'>('idle')
   useEffect(() => {
-    const previousSlide = lastSlideRef.current
-    lastSlideRef.current = activeSlide
-    if (!previousSlide || previousSlide.key === activeSlide?.key) return
-    setOutgoingSlide(previousSlide)
-    const timer = window.setTimeout(() => setOutgoingSlide(undefined), SLIDE_FADE_MS)
+    if (!activeSlide) {
+      setShownSlide(undefined)
+      setSlidePhase('idle')
+      return
+    }
+    if (!shownSlide) {
+      setShownSlide(activeSlide)
+      return
+    }
+    if (slidePhase === 'idle') {
+      if (activeSlide.key !== shownSlide.key) setSlidePhase('out')
+      return
+    }
+    const reduced = prefersReducedMotion()
+    if (slidePhase === 'out') {
+      const timer = window.setTimeout(() => {
+        setShownSlide(activeSlide)
+        setSlidePhase('in')
+      }, reduced ? 0 : SLIDE_FADE_OUT_MS)
+      return () => window.clearTimeout(timer)
+    }
+    const timer = window.setTimeout(() => setSlidePhase('idle'), reduced ? 0 : SLIDE_FADE_IN_MS)
     return () => window.clearTimeout(timer)
-  }, [activeSlide?.key])
+  }, [activeSlide?.key, shownSlide?.key, slidePhase])
 
   const renderLearningSlide = (featuredLearning: LearningSlide | undefined) => {
     const featuredClass = featuredLearning?.kind === 'class' ? featuredLearning : undefined
@@ -189,12 +209,9 @@ const StudentDashboardOverview = ({ displayName, courses, classes, lessonCount, 
     </Stack>
 
     {enrollmentCount > 0 && !activeSlide ? <LearningCompleteBanner lessonCount={lessonCount} averageQuizScore={averageQuizScore} learningStreak={learningStreak} /> : <Paper elevation={0} onMouseEnter={() => setIsBannerPaused(true)} onMouseLeave={() => setIsBannerPaused(false)} sx={{ position: 'relative', overflow: 'hidden', mb: 2.25, borderRadius: { xs: 3.5, md: 4.5 }, color: '#fff', background: heroGradient }}>
-      <Box aria-hidden="true" sx={{ position: 'absolute', width: 420, height: 420, right: { xs: -250, md: 70 }, top: -280, borderRadius: '50%', border: '1px solid rgba(255,255,255,.11)', boxShadow: '0 0 0 42px rgba(255,255,255,.035), 0 0 0 84px rgba(255,255,255,.025)' }} />
-      {outgoingSlide && <Box aria-hidden="true" sx={{ position: 'absolute', inset: 0, pointerEvents: 'none', animation: `bannerSlideOut ${SLIDE_FADE_MS}ms ease-in-out forwards`, '@keyframes bannerSlideOut': { from: { opacity: 1 }, to: { opacity: 0 } }, '@media (prefers-reduced-motion: reduce)': { animation: 'none', opacity: 0 } }}>
-        {renderLearningSlide(outgoingSlide)}
-      </Box>}
-      <Box key={activeSlide?.key ?? 'empty'} sx={{ position: 'relative', animation: `bannerSlideIn ${SLIDE_FADE_MS}ms ease-in-out`, '@keyframes bannerSlideIn': { from: { opacity: 0 }, to: { opacity: 1 } }, '@media (prefers-reduced-motion: reduce)': { animation: 'none' } }}>
-        {renderLearningSlide(activeSlide)}
+      <Box aria-hidden="true" sx={{ position: 'absolute', width: 420, height: 420, right: { xs: -250, md: 70 }, top: -280, borderRadius: '50%', border: '1px solid rgba(255,255,255,.06)', boxShadow: '0 0 0 42px rgba(255,255,255,.02), 0 0 0 84px rgba(255,255,255,.015)' }} />
+      <Box sx={{ opacity: slidePhase === 'out' ? 0 : 1, transition: slidePhase === 'out' ? `opacity ${SLIDE_FADE_OUT_MS}ms ease-in-out` : `opacity ${SLIDE_FADE_IN_MS}ms ease-in-out`, '@media (prefers-reduced-motion: reduce)': { transition: 'none' } }}>
+        {renderLearningSlide(shownSlide)}
       </Box>
     </Paper>}
 
