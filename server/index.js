@@ -3096,7 +3096,21 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
     FROM class_scores
     WHERE user_id = ${request.userId}
   `
-  const [{ stats, challengeResults }, badges, achievements, classContextRows, classRanks] = await Promise.all([readGamificationForUser(request.userId), badgesQuery, achievementsQuery, classContextQuery, classRanksQuery])
+  const timedRead = async (label, read) => {
+    const started = Date.now()
+    try {
+      return await read
+    } finally {
+      console.log(`[timing gamification read] ${label}=${Date.now() - started}ms`)
+    }
+  }
+  const [{ stats, challengeResults }, badges, achievements, classContextRows, classRanks] = await Promise.all([
+    timedRead('stats', readGamificationForUser(request.userId)),
+    timedRead('badges', badgesQuery),
+    timedRead('achievements', achievementsQuery),
+    timedRead('classContext', classContextQuery),
+    timedRead('classRanks', classRanksQuery),
+  ])
   const classContext = classContextRows[0]
   const t1 = Date.now()
   const leaderboard = (await readCohortLeaderboard(classContext?.classId ?? null)).map((row) => ({ ...row, isCurrentStudent: row.id === Number(request.userId) }))
