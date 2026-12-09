@@ -880,6 +880,8 @@ const initializeDatabase = async () => {
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS enrollments_active_grant_course_idx ON enrollments (user_id, course_id) WHERE payment_id IS NULL AND class_id IS NULL AND access_status = 'active'`
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS enrollments_active_grant_class_idx ON enrollments (user_id, class_id) WHERE payment_id IS NULL AND class_id IS NOT NULL AND access_status = 'active'`
   await sql`CREATE INDEX IF NOT EXISTS enrollments_sponsor_idx ON enrollments (sponsor_id) WHERE sponsor_id IS NOT NULL`
+  await sql`CREATE INDEX IF NOT EXISTS enrollments_user_class_idx ON enrollments (user_id) WHERE class_id IS NOT NULL`
+  await sql`CREATE INDEX IF NOT EXISTS enrollments_class_status_idx ON enrollments (class_id, class_status) WHERE class_id IS NOT NULL`
 
   await sql`
     CREATE TABLE IF NOT EXISTS access_import_batches (
@@ -1940,7 +1942,8 @@ const getGamificationLevelInfo = (xp) => {
   }
 }
 
-const getDateKey = (value) => new Date(value).toISOString().slice(0, 10)
+const ETHIOPIA_UTC_OFFSET_MS = 3 * 60 * 60 * 1000
+const getDateKey = (value) => new Date(new Date(value).getTime() + ETHIOPIA_UTC_OFFSET_MS).toISOString().slice(0, 10)
 const getGamificationStreak = (activityDates) => {
   const activeDays = new Set(activityDates.filter(Boolean).map(getDateKey))
   const today = new Date()
@@ -1971,7 +1974,7 @@ const getGamificationStreak = (activityDates) => {
   return { current, longest }
 }
 
-const syncGamificationActivity = async () => {
+const syncGamificationActivity = async (userId = null) => {
   await sql`
     DELETE FROM gamification_activity_rewards rewards
     USING class_attendance attendance
@@ -1979,6 +1982,7 @@ const syncGamificationActivity = async () => {
       AND rewards.user_id = (SELECT user_id FROM enrollments WHERE id = attendance.enrollment_id)
       AND rewards.source_id = attendance.enrollment_id::TEXT || ':' || attendance.lesson_id::TEXT
       AND attendance.status <> 'Present'
+      AND (${userId}::BIGINT IS NULL OR rewards.user_id = ${userId}::BIGINT)
   `
   await sql`
     INSERT INTO gamification_activity_rewards (user_id, source_type, source_id, xp, points, awarded_at)
@@ -1991,6 +1995,7 @@ const syncGamificationActivity = async () => {
     FROM enrollments
     INNER JOIN student_lesson_progress progress ON progress.enrollment_id = enrollments.id
     WHERE progress.completed_at IS NOT NULL
+      AND (${userId}::BIGINT IS NULL OR enrollments.user_id = ${userId}::BIGINT)
     ON CONFLICT (user_id, source_type, source_id) DO NOTHING
   `
   await sql`
@@ -2011,6 +2016,7 @@ const syncGamificationActivity = async () => {
       INNER JOIN enrollments ON enrollments.id = quiz_attempts.enrollment_id
       WHERE quiz_attempts.passed = true
         AND quiz_attempts.submitted_at IS NOT NULL
+        AND (${userId}::BIGINT IS NULL OR enrollments.user_id = ${userId}::BIGINT)
       ORDER BY enrollments.user_id, quiz_attempts.enrollment_id, quiz_attempts.lesson_id, quiz_attempts.submitted_at
     ) AS passed_attempts
     ON CONFLICT (user_id, source_type, source_id) DO NOTHING
@@ -2026,29 +2032,14 @@ const syncGamificationActivity = async () => {
     FROM class_attendance attendance
     INNER JOIN enrollments ON enrollments.id = attendance.enrollment_id
     WHERE attendance.status = 'Present'
+      AND (${userId}::BIGINT IS NULL OR enrollments.user_id = ${userId}::BIGINT)
     ON CONFLICT (user_id, source_type, source_id) DO NOTHING
   `
 }
 
-const runAtMostEvery = (intervalMs, task) => {
-  let lastStartedAt = -Infinity
-  let inFlight = null
-  return () => {
-    if (inFlight) return inFlight
-    if (Date.now() - lastStartedAt < intervalMs) return Promise.resolve()
-    lastStartedAt = Date.now()
-    inFlight = task().finally(() => {
-      inFlight = null
-    })
-    return inFlight
-  }
-}
-
-const syncGamificationActivityThrottled = runAtMostEvery(60_000, syncGamificationActivity)
-
-const closeEndedClasses = runAtMostEvery(60_000, async () => {
+const closeEndedClasses = async () => {
   await sql`UPDATE classes SET status = 'closed', updated_at = NOW() WHERE (schedule->>'endDate') IS NOT NULL AND (schedule->>'endDate') < CURRENT_DATE::TEXT AND status <> 'closed'`
-})
+}
 
 const isGamificationChallengeComplete = async (userId, criteria) => {
   if (criteria === 'lesson_today') {
@@ -2071,7 +2062,7 @@ const isGamificationChallengeComplete = async (userId, criteria) => {
   return result.fulfilled
 }
 
-const syncGamificationForUser = async (userId) => {
+const readSelectedGamificationChallenges = async () => {
   const challenges = await sql`
     SELECT id, title, type, criteria, xp_reward AS "xpReward", points_reward AS "pointsReward"
     FROM gamification_challenges
@@ -2081,11 +2072,16 @@ const syncGamificationForUser = async (userId) => {
   const dailyChallenges = challenges.filter((challenge) => challenge.type === 'daily')
   const weeklyChallenges = challenges.filter((challenge) => challenge.type === 'weekly')
   const dayIndex = Math.floor(Date.now() / 86400000)
-  const selectedChallenges = [
+  return [
     dailyChallenges[dayIndex % dailyChallenges.length],
     dailyChallenges[(dayIndex + 1) % dailyChallenges.length],
     weeklyChallenges[Math.floor(dayIndex / 7) % weeklyChallenges.length],
   ].filter(Boolean)
+}
+
+const syncGamificationForUser = async (userId) => {
+  await syncGamificationActivity(userId)
+  const selectedChallenges = await readSelectedGamificationChallenges()
   const [periods] = await sql`SELECT CURRENT_DATE::TEXT AS today, date_trunc('week', CURRENT_DATE)::DATE::TEXT AS week`
   const challengeResults = []
   for (const challenge of selectedChallenges) {
@@ -2204,6 +2200,151 @@ const syncGamificationForUser = async (userId) => {
   }
 
   return { stats: { student_id: Number(userId), xp: Number(statsTotals.xp), level: level.level, points: Number(statsTotals.points), current_streak: streak.current, longest_streak: streak.longest, next_level_xp: level.nextLevelXp, level_progress: level.progress, lesson_count: Number(activityCounts.lessonCount), quiz_count: Number(activityCounts.quizCount), live_count: Number(activityCounts.liveCount) }, challengeResults }
+}
+
+const readGamificationForUser = async (userId) => {
+  const selectedChallenges = await readSelectedGamificationChallenges()
+  const [periods] = await sql`SELECT CURRENT_DATE::TEXT AS today, date_trunc('week', CURRENT_DATE)::DATE::TEXT AS week`
+  const completions = await sql`
+    SELECT challenge_id AS "challengeId", period_key AS "periodKey", completed_at AS "completedAt"
+    FROM gamification_challenge_completions
+    WHERE user_id = ${userId} AND period_key IN (${periods.today}, ${periods.week})
+  `
+  const challengeResults = selectedChallenges.map((challenge) => {
+    const periodKey = challenge.type === 'daily' ? periods.today : periods.week
+    const completion = completions.find((row) => row.challengeId === challenge.id && row.periodKey === periodKey)
+    return { ...challenge, completed: Boolean(completion), completedAt: completion?.completedAt ?? null }
+  })
+  const [storedStats] = await sql`
+    SELECT xp, points, current_streak, longest_streak
+    FROM gamification_student_stats
+    WHERE user_id = ${userId}
+  `
+  const [activityCounts] = await sql`
+    SELECT COUNT(*) FILTER (WHERE source_type = 'lesson')::INTEGER AS "lessonCount",
+           COUNT(*) FILTER (WHERE source_type = 'quiz')::INTEGER AS "quizCount",
+           COUNT(*) FILTER (WHERE source_type = 'live')::INTEGER AS "liveCount"
+    FROM gamification_activity_rewards
+    WHERE user_id = ${userId}
+  `
+  const xp = Number(storedStats?.xp ?? 0)
+  const level = getGamificationLevelInfo(xp)
+  return {
+    stats: {
+      student_id: Number(userId),
+      xp,
+      level: level.level,
+      points: Number(storedStats?.points ?? 0),
+      current_streak: storedStats?.current_streak ?? 0,
+      longest_streak: storedStats?.longest_streak ?? 0,
+      next_level_xp: level.nextLevelXp,
+      level_progress: level.progress,
+      lesson_count: Number(activityCounts.lessonCount),
+      quiz_count: Number(activityCounts.quizCount),
+      live_count: Number(activityCounts.liveCount),
+    },
+    challengeResults,
+  }
+}
+
+const gamificationUserQueues = new Map()
+const refreshGamificationForUser = (userId) => {
+  const key = String(userId)
+  const previous = gamificationUserQueues.get(key) ?? Promise.resolve()
+  const next = previous.then(() => syncGamificationForUser(userId))
+  const settled = next.catch(() => {})
+  gamificationUserQueues.set(key, settled)
+  void settled.then(() => {
+    if (gamificationUserQueues.get(key) === settled) gamificationUserQueues.delete(key)
+  })
+  return next
+}
+
+const refreshGamificationForEnrollment = async (enrollmentId) => {
+  try {
+    const [enrollment] = await sql`SELECT user_id FROM enrollments WHERE id = ${enrollmentId}`
+    if (enrollment) await refreshGamificationForUser(enrollment.user_id)
+  } catch (error) {
+    console.error('Gamification refresh failed.', error)
+  }
+}
+
+const leaderboardCache = new Map()
+const readCohortLeaderboard = async (classId) => {
+  if (classId === null) return []
+  const cached = leaderboardCache.get(classId)
+  if (cached && Date.now() - cached.loadedAt < 60_000) return cached.rows
+  const rows = await sql`
+    WITH cohort_users AS (
+      SELECT DISTINCT enrollments.user_id
+      FROM enrollments
+      INNER JOIN classes ON classes.id = enrollments.class_id AND classes.published = true
+      WHERE enrollments.class_id = ${classId}
+        AND enrollments.class_status = 'enrolled'
+    ), cohort_scores AS (
+      SELECT users.id::INTEGER AS id,
+             COALESCE(NULLIF(users.name, ''), users.email) AS name,
+             LEFT(COALESCE(NULLIF(users.name, ''), users.email), 1) AS avatar,
+             (COALESCE(activity_totals.xp, 0) + COALESCE(challenge_totals.xp, 0))::INTEGER AS xp
+      FROM cohort_users
+      INNER JOIN users ON users.id = cohort_users.user_id
+      LEFT JOIN (
+        SELECT user_id, SUM(xp)::INTEGER AS xp
+        FROM gamification_activity_rewards
+        WHERE user_id IN (SELECT user_id FROM cohort_users)
+        GROUP BY user_id
+      ) activity_totals ON activity_totals.user_id = users.id
+      LEFT JOIN (
+        SELECT completions.user_id, SUM(challenges.xp_reward)::INTEGER AS xp
+        FROM gamification_challenge_completions completions
+        INNER JOIN gamification_challenges challenges ON challenges.id = completions.challenge_id
+        WHERE completions.user_id IN (SELECT user_id FROM cohort_users)
+        GROUP BY completions.user_id
+      ) challenge_totals ON challenge_totals.user_id = users.id
+    )
+    SELECT *, ROW_NUMBER() OVER (ORDER BY xp DESC, name)::INTEGER AS rank
+    FROM cohort_scores
+    ORDER BY rank
+  `
+  leaderboardCache.set(classId, { loadedAt: Date.now(), rows })
+  return rows
+}
+
+const runGamificationFallbackSync = async () => {
+  await syncGamificationActivity()
+  const recentlyActiveUsers = await sql`
+    SELECT DISTINCT enrollments.user_id
+    FROM enrollments
+    WHERE enrollments.id IN (
+      SELECT enrollment_id FROM student_lesson_progress WHERE completed_at >= NOW() - INTERVAL '2 hours'
+      UNION
+      SELECT enrollment_id FROM quiz_attempts WHERE submitted_at >= NOW() - INTERVAL '2 hours'
+      UNION
+      SELECT enrollment_id FROM class_attendance WHERE marked_at >= NOW() - INTERVAL '2 hours'
+    )
+  `
+  for (const { user_id: userId } of recentlyActiveUsers) await refreshGamificationForUser(userId)
+}
+
+const startBackgroundJobs = () => {
+  const schedule = (label, intervalMs, task) => {
+    let running = false
+    const run = async () => {
+      if (running) return
+      running = true
+      try {
+        await task()
+      } catch (error) {
+        console.error(`${label} failed.`, error)
+      } finally {
+        running = false
+      }
+    }
+    void run()
+    setInterval(run, intervalMs).unref()
+  }
+  schedule('Class status update', 60_000, closeEndedClasses)
+  schedule('Gamification fallback sync', 5 * 60_000, runGamificationFallbackSync)
 }
 
 const readCourse = async (id, publishedOnly = false) => {
@@ -2886,10 +3027,8 @@ app.get('/api/students', requireAuthenticated, async (request, response) => {
 
 app.get('/api/gamification', requireAuthenticated, async (request, response) => {
   const t0 = Date.now()
-  await syncGamificationActivityThrottled()
+  const { stats, challengeResults } = await readGamificationForUser(request.userId)
   const t1 = Date.now()
-  const { stats, challengeResults } = await syncGamificationForUser(request.userId)
-  const t2 = Date.now()
   const badgesQuery = sql`
     SELECT id, name, icon, description, criteria
     FROM gamification_badges
@@ -2914,15 +3053,22 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
     LIMIT 1
   `
   const classRanksQuery = sql`
-    WITH class_users AS (
+    WITH my_classes AS (
+      SELECT DISTINCT enrollments.class_id
+      FROM enrollments
+      WHERE enrollments.user_id = ${request.userId}
+        AND enrollments.class_id IS NOT NULL
+        AND enrollments.class_status = 'enrolled'
+        AND ${enrollmentAccessCondition()}
+    ), class_users AS (
       SELECT DISTINCT enrollments.class_id,
              enrollments.user_id,
              COALESCE(NULLIF(users.name, ''), users.email) AS name
       FROM enrollments
+      INNER JOIN my_classes ON my_classes.class_id = enrollments.class_id
       INNER JOIN users ON users.id = enrollments.user_id
       INNER JOIN classes ON classes.id = enrollments.class_id AND classes.published = true
-      WHERE enrollments.class_id IS NOT NULL
-        AND enrollments.class_status = 'enrolled'
+      WHERE enrollments.class_status = 'enrolled'
         AND ${enrollmentAccessCondition()}
     ), class_scores AS (
       SELECT class_users.class_id,
@@ -2933,12 +3079,14 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
       LEFT JOIN (
         SELECT user_id, SUM(xp)::INTEGER AS xp
         FROM gamification_activity_rewards
+        WHERE user_id IN (SELECT user_id FROM class_users)
         GROUP BY user_id
       ) activity_totals ON activity_totals.user_id = class_users.user_id
       LEFT JOIN (
         SELECT completions.user_id, SUM(challenges.xp_reward)::INTEGER AS xp
         FROM gamification_challenge_completions completions
         INNER JOIN gamification_challenges challenges ON challenges.id = completions.challenge_id
+        WHERE completions.user_id IN (SELECT user_id FROM class_users)
         GROUP BY completions.user_id
       ) challenge_totals ON challenge_totals.user_id = class_users.user_id
     )
@@ -2948,40 +3096,10 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
     WHERE user_id = ${request.userId}
   `
   const [badges, achievements, classContextRows, classRanks] = await Promise.all([badgesQuery, achievementsQuery, classContextQuery, classRanksQuery])
-  const t3 = Date.now()
   const classContext = classContextRows[0]
-  const leaderboard = await sql`
-    WITH cohort_users AS (
-      SELECT DISTINCT enrollments.user_id
-      FROM enrollments
-      INNER JOIN classes ON classes.id = enrollments.class_id AND classes.published = true
-      WHERE enrollments.class_id = ${classContext?.classId ?? null}
-        AND enrollments.class_status = 'enrolled'
-    ), cohort_scores AS (
-      SELECT users.id::INTEGER AS id,
-             COALESCE(NULLIF(users.name, ''), users.email) AS name,
-             LEFT(COALESCE(NULLIF(users.name, ''), users.email), 1) AS avatar,
-             (COALESCE(activity_totals.xp, 0) + COALESCE(challenge_totals.xp, 0))::INTEGER AS xp,
-             users.id = ${request.userId} AS "isCurrentStudent"
-      FROM cohort_users
-      INNER JOIN users ON users.id = cohort_users.user_id
-      LEFT JOIN (
-        SELECT user_id, SUM(xp)::INTEGER AS xp
-        FROM gamification_activity_rewards
-        GROUP BY user_id
-      ) activity_totals ON activity_totals.user_id = users.id
-      LEFT JOIN (
-        SELECT completions.user_id, SUM(challenges.xp_reward)::INTEGER AS xp
-        FROM gamification_challenge_completions completions
-        INNER JOIN gamification_challenges challenges ON challenges.id = completions.challenge_id
-        GROUP BY completions.user_id
-      ) challenge_totals ON challenge_totals.user_id = users.id
-    )
-    SELECT *, ROW_NUMBER() OVER (ORDER BY xp DESC, name)::INTEGER AS rank
-    FROM cohort_scores
-    ORDER BY rank
-  `
-  console.log(`[timing gamification] throttled=${t1 - t0}ms userSync=${t2 - t1}ms parallelReads=${t3 - t2}ms leaderboard=${Date.now() - t3}ms`)
+  const t2 = Date.now()
+  const leaderboard = (await readCohortLeaderboard(classContext?.classId ?? null)).map((row) => ({ ...row, isCurrentStudent: row.id === Number(request.userId) }))
+  console.log(`[timing gamification] read=${t1 - t0}ms parallelReads=${t2 - t1}ms leaderboard=${Date.now() - t2}ms total=${Date.now() - t0}ms`)
   return response.json({
     stats,
     badges,
@@ -3003,7 +3121,6 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
 })
 
 app.get('/api/enrollments', requireAuthenticated, async (request, response) => {
-  await closeEndedClasses()
   const enrollments = await sql`
     SELECT enrollments.id::INTEGER AS id,
            enrollments.course_id::INTEGER AS "courseId",
@@ -3596,6 +3713,7 @@ app.post('/api/enrollments/:enrollmentId/lessons/:lessonId/complete', requireAut
 
   if (!completion) return response.status(404).json({ message: 'Course enrollment not found.' })
   if (completion.error) return response.status(400).json({ message: completion.error })
+  await refreshGamificationForEnrollment(enrollmentId)
   return response.json(completion.lessonProgress)
 })
 
@@ -3955,6 +4073,7 @@ app.post('/api/enrollments/:enrollmentId/lessons/:lessonId/quiz-attempts/:attemp
 
   if (!result) return response.status(404).json({ message: 'Course enrollment not found.' })
   if (result.error) return response.status(400).json({ message: result.error })
+  await refreshGamificationForEnrollment(enrollmentId)
   return response.json(result.attempt)
 })
 
@@ -5587,6 +5706,7 @@ app.patch('/api/tutor/classes/enrollments/:id/attendance', requireTutor, async (
   })
   if (!result) return response.status(404).json({ message: 'Class enrollment not found.' })
   if (result.error) return response.status(404).json({ message: result.error })
+  await refreshGamificationForEnrollment(enrollmentId)
   return response.status(204).end()
 })
 
@@ -7784,7 +7904,6 @@ app.get('/api/admin/classes/:id/leaderboard', requireAdminOrTutor, async (reques
 })
 
 app.get('/api/admin/classes', requireAdmin, async (_request, response) => {
-  await closeEndedClasses()
   const [classes, enrollments, pendingStudents, tutors, courses] = await Promise.all([
     sql`SELECT ${classColumns} FROM classes WHERE published = true ORDER BY created_at DESC, id DESC`,
     sql`SELECT enrollments.id::INTEGER AS id, enrollments.class_id::INTEGER AS class_id, students.id::INTEGER AS student_id, COALESCE(NULLIF(users.name, ''), students.full_name) AS student_name, to_char(enrollments.created_at, 'FMMonth DD, YYYY') AS enrolled_date, enrollments.class_status AS status, COALESCE(attendance.attendance, '{}'::jsonb) AS attendance FROM enrollments INNER JOIN students ON students.id = enrollments.student_id INNER JOIN users ON users.id = students.user_id LEFT JOIN LATERAL (SELECT jsonb_object_agg(lesson_id::TEXT, status) AS attendance FROM class_attendance WHERE enrollment_id = enrollments.id) attendance ON true WHERE enrollments.class_id IS NOT NULL ORDER BY enrollments.created_at DESC`,
@@ -7928,6 +8047,7 @@ app.patch('/api/admin/classes/enrollments/:id/attendance', requireAdmin, async (
   })
   if (!result) return response.status(404).json({ message: 'Class enrollment not found.' })
   if (result.error) return response.status(404).json({ message: result.error })
+  await refreshGamificationForEnrollment(id)
   return response.status(204).end()
 })
 
@@ -8325,6 +8445,7 @@ const cleanSecurityRecords = async () => {
 initializeDatabase()
   .then(async () => {
     void cleanSecurityRecords().catch(() => console.error('Security retention cleanup failed.'))
+    startBackgroundJobs()
     const retentionTimer = setInterval(() => void cleanSecurityRecords().catch(() => console.error('Security retention cleanup failed.')), 6 * 60 * 60 * 1000)
     retentionTimer.unref()
     app.listen(port, '0.0.0.0', () => {
