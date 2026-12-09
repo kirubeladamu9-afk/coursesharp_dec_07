@@ -2030,6 +2030,27 @@ const syncGamificationActivity = async () => {
   `
 }
 
+const runAtMostEvery = (intervalMs, task) => {
+  let startedAt = 0
+  let inFlight = null
+  return () => {
+    if (!inFlight || Date.now() - startedAt >= intervalMs) {
+      startedAt = Date.now()
+      inFlight = task().catch((error) => {
+        inFlight = null
+        throw error
+      })
+    }
+    return inFlight
+  }
+}
+
+const syncGamificationActivityThrottled = runAtMostEvery(60_000, syncGamificationActivity)
+
+const closeEndedClasses = runAtMostEvery(60_000, async () => {
+  await sql`UPDATE classes SET status = 'closed', updated_at = NOW() WHERE (schedule->>'endDate') IS NOT NULL AND (schedule->>'endDate') < CURRENT_DATE::TEXT AND status <> 'closed'`
+})
+
 const isGamificationChallengeComplete = async (userId, criteria) => {
   if (criteria === 'lesson_today') {
     const [result] = await sql`SELECT EXISTS (SELECT 1 FROM student_lesson_progress progress INNER JOIN enrollments ON enrollments.id = progress.enrollment_id WHERE enrollments.user_id = ${userId} AND progress.completed_at >= CURRENT_DATE) AS fulfilled`
@@ -2864,7 +2885,7 @@ app.get('/api/students', requireAuthenticated, async (request, response) => {
 })
 
 app.get('/api/gamification', requireAuthenticated, async (request, response) => {
-  await syncGamificationActivity()
+  await syncGamificationActivityThrottled()
   const { stats, challengeResults } = await syncGamificationForUser(request.userId)
   const badges = await sql`
     SELECT id, name, icon, description, criteria
@@ -2975,7 +2996,7 @@ app.get('/api/gamification', requireAuthenticated, async (request, response) => 
 })
 
 app.get('/api/enrollments', requireAuthenticated, async (request, response) => {
-  await sql`UPDATE classes SET status = 'closed', updated_at = NOW() WHERE (schedule->>'endDate') IS NOT NULL AND (schedule->>'endDate') < CURRENT_DATE::TEXT AND status <> 'closed'`
+  await closeEndedClasses()
   const enrollments = await sql`
     SELECT enrollments.id::INTEGER AS id,
            enrollments.course_id::INTEGER AS "courseId",
@@ -7757,7 +7778,7 @@ app.get('/api/admin/classes/:id/leaderboard', requireAdminOrTutor, async (reques
 })
 
 app.get('/api/admin/classes', requireAdmin, async (_request, response) => {
-  await sql`UPDATE classes SET status = 'closed', updated_at = NOW() WHERE (schedule->>'endDate') IS NOT NULL AND (schedule->>'endDate') < CURRENT_DATE::TEXT AND status <> 'closed'`
+  await closeEndedClasses()
   const [classes, enrollments, pendingStudents, tutors, courses] = await Promise.all([
     sql`SELECT ${classColumns} FROM classes WHERE published = true ORDER BY created_at DESC, id DESC`,
     sql`SELECT enrollments.id::INTEGER AS id, enrollments.class_id::INTEGER AS class_id, students.id::INTEGER AS student_id, COALESCE(NULLIF(users.name, ''), students.full_name) AS student_name, to_char(enrollments.created_at, 'FMMonth DD, YYYY') AS enrolled_date, enrollments.class_status AS status, COALESCE(attendance.attendance, '{}'::jsonb) AS attendance FROM enrollments INNER JOIN students ON students.id = enrollments.student_id INNER JOIN users ON users.id = students.user_id LEFT JOIN LATERAL (SELECT jsonb_object_agg(lesson_id::TEXT, status) AS attendance FROM class_attendance WHERE enrollment_id = enrollments.id) attendance ON true WHERE enrollments.class_id IS NOT NULL ORDER BY enrollments.created_at DESC`,
