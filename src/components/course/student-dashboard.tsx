@@ -493,7 +493,7 @@ const SummaryCard: FC<{ label: string; value: string; detail: string; icon: Reac
 const DashboardHeader: FC<{ title: string; darkMode: boolean; language: string; onLanguageChange: () => void; onToggleDarkMode: () => void; onOpenMenu: () => void }> = ({ title, darkMode, language, onLanguageChange, onToggleDarkMode, onOpenMenu }) => {
   const [profileAnchor, setProfileAnchor] = useState<null | HTMLElement>(null)
   const user = getAuthenticatedUser()
-  const displayName = user?.name || 'Alex Morgan'
+  const displayName = user?.name || 'Student'
 
   return <Box component="header" sx={{ minHeight: 82, px: { xs: 2, md: 3.5 }, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, backgroundColor: (theme) => alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.96 : 0.82), backdropFilter: 'blur(16px)', borderBottom: 1, borderColor: 'divider' }}>
     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, minWidth: 0 }}>
@@ -541,7 +541,7 @@ const DashboardSidebar: FC<SidebarProps> = ({ activeView, onSelectView, collapse
     if (!enrollmentActive) onSelectView('courses')
   }
   const user = getAuthenticatedUser()
-  const displayName = user?.name || 'Alex Morgan'
+  const displayName = user?.name || 'Student'
   const navItem = (view: DashboardView, label: string, icon: ReactNode, active: boolean, endIcon?: ReactNode, onClick?: () => void, ariaExpanded?: boolean) => {
     const button = <Box component="button" type="button" aria-label={collapsed ? label : undefined} aria-expanded={collapsed ? undefined : ariaExpanded} onClick={onClick ?? (() => onSelectView(view))} sx={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: collapsed ? 'center' : 'flex-start', gap: 1.25, border: 0, borderRadius: 2.5, px: collapsed ? 0 : 1.5, py: 1.05, mb: .45, backgroundColor: active ? 'primary.main' : 'transparent', color: active ? 'primary.contrastText' : 'text.secondary', cursor: 'pointer', fontFamily: 'inherit', textAlign: 'left', transition: 'all .18s ease', boxShadow: active ? (theme) => `0 7px 16px ${alpha(theme.palette.primary.main, 0.22)}` : 'none', '&:hover': { backgroundColor: active ? 'primary.dark' : 'action.hover', color: active ? 'primary.contrastText' : 'primary.main', transform: active ? 'none' : 'translateX(2px)' } }}><Box sx={{ display: 'flex', opacity: active ? 1 : .82 }}>{icon}</Box>{!collapsed && <><Typography variant="body2" sx={{ flex: 1, fontWeight: active ? 700 : 500 }}>{label}</Typography>{endIcon}</>}</Box>
     return collapsed ? <Tooltip title={label} placement="right">{button}</Tooltip> : button
